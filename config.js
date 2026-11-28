@@ -2,7 +2,7 @@
 // A "anon key" (chave publica/publishable) e publica por design: a protecao dos dados vem do RLS no banco.
 // NUNCA coloque aqui a chave "service_role".
 window.PAINEL_CONFIG = {
-  SUPABASE_URL: "COLE_AQUI_A_PROJECT_URL",          // ex.: https://abcdefgh.supabase.co
+  SUPABASE_URL: "https://fzsustrwzbrargtddxxj.supabase.co",
   SUPABASE_ANON_KEY: "COLE_AQUI_A_ANON_KEY",        // chave anon / publishable
 
   // Opcionais: deixe "" para esconder/desativar o botao na aba Links
