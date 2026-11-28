@@ -468,7 +468,7 @@ function vMetricas() {
     onsubmit: async (e) => {
       e.preventDefault();
       const row = { data: dataIn.value };
-      MFIELDS.forEach(([k, , type]) => { const v = inputs[k].value; row[k] = type === "int" ? toIntOrNull(v) : type === "num" ? toNumOrNull(v) : v.trim() || null; });
+      MFIELDS.forEach(([k, , type]) => { const v = inputs[k].value; const val = type === "int" ? toIntOrNull(v) : type === "num" ? toNumOrNull(v) : v.trim() || null; if (val !== null) row[k] = val; }); // so envia campos preenchidos: nao apaga o que o robo gravou
       try {
         const [saved] = await q(sb.from("metricas_diarias").upsert(row, { onConflict: "data" }).select());
         S.metricas = [...S.metricas.filter((r) => r.data !== row.data), saved || row].sort((a, b) => b.data.localeCompare(a.data));
