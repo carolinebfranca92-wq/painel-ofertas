@@ -133,3 +133,13 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 @media(min-width:600px){.links{grid-template-columns:repeat(2,1fr)}}
 .links .btn{justify-content:flex-start;padding:.9rem 1rem}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* Cores por responsavel */
+.badge.resp-carol{background:#ede4ff;color:#5b2bb5}
+.badge.resp-nathalia{background:#d6f3ee;color:#0d6b5a}
+.badge.resp-ambas{background:#fde8d7;color:#97470c}
+@media (prefers-color-scheme: dark){
+  .badge.resp-carol{background:#3a2766;color:#d9c8ff}
+  .badge.resp-nathalia{background:#123f37;color:#9fe8d8}
+  .badge.resp-ambas{background:#4a2a12;color:#ffc999}
+}

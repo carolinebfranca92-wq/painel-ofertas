@@ -97,6 +97,16 @@ function showSetup() {
 let sb = null, session = null, isMember = false, enteredFor = null;
 const S = { tarefas: [], metricas: [], campanhas: [], decisoes: [] };
 let view = "proximos";
+// Cor por responsavel: Carol (roxo), Nathalia (verde-agua), Nos duas (laranja), outros (neutro)
+function respClasse(nome) {
+  const n = String(nome || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (n.startsWith("carol")) return " resp-carol";
+  if (n.startsWith("nath") || n.startsWith("nat")) return " resp-nathalia";
+  if (n.includes("duas") || n.includes("ambas")) return " resp-ambas";
+  return "";
+}
+function respBadge(nome) { return nome ? el("span", { class: "badge" + respClasse(nome) }, nome) : null; }
+
 const filtros = { fase: "", responsavel: "", plataforma: "" };
 let live = false;
 
@@ -260,7 +270,7 @@ function vProximos() {
     open.length ? el("ul", { class: "list" }, open.map((t) => el("li", { class: "item" },
       el("div", {}, el("button", { class: "link-btn t", style: "text-decoration:none;color:inherit;padding:0;min-height:0;text-align:left", onclick: () => taskModal(t) }, t.titulo),
         el("div", { class: "meta" }, el("span", { class: "badge " + t.prioridade }, "Prioridade " + PRIO_LABEL[t.prioridade]), el("span", { class: "badge" }, STATUS_LABEL[t.status]),
-          t.responsavel && el("span", { class: "badge" }, t.responsavel), prazoEl(t), t.fase && el("span", { class: "muted small" }, t.fase))),
+          respBadge(t.responsavel), prazoEl(t), t.fase && el("span", { class: "muted small" }, t.fase))),
       el("button", { class: "btn small", title: "Marcar como feita", onclick: () => moveTask(t.id, "feito") }, "Concluir"))))
       : el("p", { class: "muted" }, S.tarefas.length ? "Nenhuma tarefa aberta. Bom trabalho!" : "Ainda não há tarefas. Crie a primeira no Kanban."));
 
@@ -311,7 +321,7 @@ function vKanban() {
           ondragend: () => card.classList.remove("dragging")
         },
           el("button", { class: "t", type: "button", onclick: () => taskModal(t), "aria-label": "Editar tarefa: " + t.titulo }, t.titulo),
-          el("div", { class: "meta" }, el("span", { class: "badge " + t.prioridade }, PRIO_LABEL[t.prioridade]), t.responsavel && el("span", { class: "badge" }, t.responsavel), t.plataforma && el("span", { class: "badge" }, t.plataforma), prazoEl(t)),
+          el("div", { class: "meta" }, el("span", { class: "badge " + t.prioridade }, PRIO_LABEL[t.prioridade]), respBadge(t.responsavel), t.plataforma && el("span", { class: "badge" }, t.plataforma), prazoEl(t)),
           t.fase && el("div", { class: "muted small", style: "margin-top:.3rem" }, t.fase),
           el("div", { class: "mv" },
             el("button", { class: "btn small", disabled: idx === 0, "aria-label": "Mover para " + STATUS[idx - 1]?.[1], onclick: () => moveTask(t.id, STATUS[idx - 1][0]) }, "←"),
@@ -364,7 +374,7 @@ function taskModal(t) {
     el("div", { class: "row" }, el("div", { style: "flex:1;min-width:140px" }, fld("Status", f.status, "m-status")), el("div", { style: "flex:1;min-width:140px" }, fld("Prioridade", f.prioridade, "m-prio"))),
     el("div", { class: "row" }, el("div", { style: "flex:1;min-width:140px" }, fld("Responsável", f.responsavel, "m-resp")), el("div", { style: "flex:1;min-width:140px" }, fld("Prazo", f.prazo, "m-prazo"))),
     el("div", { class: "row" }, el("div", { style: "flex:1;min-width:140px" }, fld("Fase", f.fase, "m-fase")), el("div", { style: "flex:1;min-width:140px" }, fld("Plataforma", f.plataforma, "m-plat"))),
-    dl("dl-resp", uniq(["Carol", "Sócia", ...S.tarefas.map((x) => x.responsavel)])), dl("dl-fase", uniq(S.tarefas.map((x) => x.fase))), dl("dl-plat", uniq([...PLATAFORMAS, "Telegram", "WhatsApp", ...S.tarefas.map((x) => x.plataforma)])),
+    dl("dl-resp", uniq(["Carol", "Nathalia", "Nós duas", ...S.tarefas.map((x) => x.responsavel)])), dl("dl-fase", uniq(S.tarefas.map((x) => x.fase))), dl("dl-plat", uniq([...PLATAFORMAS, "Telegram", "WhatsApp", ...S.tarefas.map((x) => x.plataforma)])),
     err,
     el("div", { class: "row end" },
       !isNew && el("button", {
@@ -551,7 +561,7 @@ function vDecisoes() {
   }, el("h3", {}, "Registrar decisão"),
     el("div", { class: "field" }, el("label", { for: "d-data" }, "Data"), data), el("div", { class: "field" }, el("label", { for: "d-dec" }, "Decisão"), dec),
     el("div", { class: "field" }, el("label", { for: "d-mot" }, "Motivo"), mot), el("div", { class: "field" }, el("label", { for: "d-resp" }, "Quem decidiu"), resp),
-    el("datalist", { id: "dl-d-resp" }, ["Carol", "Sócia", "Nós duas"].map((x) => el("option", { value: x }))), err, el("button", { class: "btn primary", type: "submit" }, "Registrar"));
+    el("datalist", { id: "dl-d-resp" }, ["Carol", "Nathalia", "Nós duas"].map((x) => el("option", { value: x }))), err, el("button", { class: "btn primary", type: "submit" }, "Registrar"));
   const list = S.decisoes.length ? el("ul", { class: "list" }, S.decisoes.map((d) => el("li", { class: "item" },
     el("div", {}, el("div", { class: "muted small" }, fmtD(d.data) + (d.responsavel ? " | " + d.responsavel : "")), el("div", { class: "t" }, d.decisao), d.motivo && el("div", { class: "muted" }, "Motivo: " + d.motivo)),
     el("button", { class: "btn small danger", "aria-label": "Excluir decisão", onclick: async () => { if (!confirm("Excluir esta decisão do registro?")) return; await guarded(async () => { await q(sb.from("decisoes").delete().eq("id", d.id)); S.decisoes = S.decisoes.filter((x) => x.id !== d.id); renderView(); }, "Decisão excluída."); } }, "X"))))
