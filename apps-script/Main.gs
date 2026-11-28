@@ -11,6 +11,7 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('Ofertas')
     .addItem('Buscar agora', 'menuBuscarAgora')
     .addItem('Enviar aprovadas agora', 'menuEnviarAgora')
+    .addItem('Importar aba Manual', 'menuImportarManual')
     .addItem('Recriar gatilhos', 'recriarGatilhos')
     .addItem('Testar Telegram', 'menuTestarTelegram')
     .addToUi();
@@ -56,6 +57,23 @@ function menuEnviarAgora() {
   avisar_('Envio manual: ' + r.enviados + ' post(s) enviado(s). ' + (r.motivo || '') + ' Veja a aba Log.');
 }
 
+function menuImportarManual() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) {
+    avisar_('Outra execucao em andamento. Tente novamente em instantes.');
+    return { resumo: 'bloqueado' };
+  }
+  var r;
+  try {
+    r = importarManual_();
+  } finally {
+    descarregarLog_();
+    lock.releaseLock();
+  }
+  avisar_(r.resumo);
+  return r;
+}
+
 function menuTestarTelegram() {
   var msgs = [];
   try {
@@ -78,6 +96,7 @@ function onEdit(e) {
   try {
     if (!e || !e.range) return;
     var aba = e.range.getSheet();
+    if (aba.getName() === ABA.MANUAL) { carimbarCadastroManual_(aba, e.range.getRow(), e.range.getColumn()); return; }
     if (aba.getName() !== ABA.FILA) return;
     if (e.range.getColumn() !== filaIdx_('aprovar') || e.range.getRow() < 2) return;
     var cel = aba.getRange(e.range.getRow(), filaIdx_('status'));
@@ -154,7 +173,10 @@ function capturarOfertas() {
     return { resumo: 'Outra execucao em andamento. Tente novamente em instantes.' };
   }
   try {
-    return capturarCore_();
+    var imp = importarManual_();
+    var r = capturarCore_();
+    if (imp.importadas && r && r.resumo) r.resumo += ' Manual: ' + imp.importadas + ' importada(s).';
+    return r;
   } catch (e) {
     registrarLog_('ERRO', 'captura', redigir_(String(e && e.stack || e)));
     return { resumo: 'Erro na captura: ' + redigir_(String(e && e.message || e)) };
@@ -250,7 +272,8 @@ function capturarCore_() {
       'vendidos': it.vendas, 'comissão %': it.comissao, 'link afiliado': link,
       'sub_id': subIds.join('-'), 'nicho': it.nicho, 'slot': slot, 'imagem': it.imagem,
       'cupom': '', 'copy pronta': copy.html, 'copy whatsapp': copy.wpp, 'data envio': '',
-      'data captura': isoAgora, 'observação': obs, 'score': it.score, 'tentativas': 0
+      'data captura': isoAgora, 'observação': obs, 'score': it.score, 'tentativas': 0,
+      'plataforma': 'Shopee'
     });
   }
 
@@ -314,11 +337,13 @@ function enviarAprovadas() {
 function dadosDaLinha_(v) {
   return {
     nome: v['produto'], precoDe: parseNum_(v['preço de']), precoPor: parseNum_(v['preço por']),
-    desconto: parseNum_(v['% off']), link: v['link afiliado'], cupom: String(v['cupom'] || '').trim()
+    desconto: parseNum_(v['% off']), link: v['link afiliado'], cupom: String(v['cupom'] || '').trim(),
+    plataforma: String(v['plataforma'] || '').trim()
   };
 }
 
 function enviarAprovadasCore_(manual) {
+  importarManual_(); // itens da aba Manual entram na Fila ja aprovados, antes de decidir o que enviar
   var inicio = agora_();
   var inicioMs = inicio.getTime();
   var cfg = lerConfig_();
@@ -393,6 +418,14 @@ function enviarAprovadasCore_(manual) {
       atualizarFila_(fila.aba, l.n, { 'copy pronta': copyHtml, 'copy whatsapp': copyWpp });
     }
 
+    var av = garantirAvisoPlataforma_(v['plataforma'], copyHtml, copyWpp);
+    if (av.mudou) {
+      copyHtml = av.html;
+      copyWpp = av.wpp;
+      atualizarFila_(fila.aba, l.n, { 'copy pronta': copyHtml, 'copy whatsapp': copyWpp });
+    }
+
+    // sem imagem, telegramPostar_ ja usa sendMessage (sem sendPhoto)
     var r = telegramPostar_(chatCanal, String(v['imagem'] || ''), copyHtml);
     if (!r.ok) {
       var tent = parseNum_(v['tentativas']) + 1;
@@ -417,4 +450,163 @@ function enviarAprovadasCore_(manual) {
     else Utilities.sleep(1100);
   }
   return { enviados: enviados, motivo: motivo };
+}
+
+// --------------------------------------------------------------- Aba Manual
+// Amazon e Mercado Livre nao tem API para a usuaria: ela cola o link de afiliado e os precos na aba
+// Manual e o robo move a linha para a Fila ja aprovada. Nenhuma pagina da Amazon/ML e acessada.
+
+// Carimba "data cadastro" na primeira edicao da linha (chamada pelo onEdit).
+function carimbarCadastroManual_(aba, linha, coluna) {
+  if (linha < 2) return;
+  if (coluna === manualIdx_('data cadastro') || coluna === manualIdx_('status')) return;
+  var cel = aba.getRange(linha, manualIdx_('data cadastro'));
+  if (String(cel.getValue()) === '') cel.setValue(fmt_(agora_(), "yyyy-MM-dd'T'HH:mm:ssXXX"));
+}
+
+// Descobre a plataforma pelo TEXTO do link (sem acessar a pagina). Retorna '' se nao reconhecer.
+function detectarPlataforma_(link) {
+  var m = String(link || '').toLowerCase().match(/^https?:\/\/([^\/?#:]+)/);
+  if (!m) return '';
+  var h = m[1];
+  if (/(^|\.)(amazon\.[a-z.]+|amzn\.to|amzn\.com|a\.co)$/.test(h)) return 'Amazon';
+  if (/(^|\.)(mercadolivre\.com(\.br)?|mercadolibre\.com|meli\.la|mercadolivre\.com\.br)$/.test(h)) return 'Mercado Livre';
+  if (/(^|\.)(shopee\.com\.br|shope\.ee|shp\.ee)$/.test(h)) return 'Shopee';
+  return '';
+}
+
+function normalizarPlataforma_(txt) {
+  var k = slugify_(txt);
+  for (var i = 0; i < MANUAL_PLATAFORMAS.length; i++) {
+    if (slugify_(MANUAL_PLATAFORMAS[i]) === k) return MANUAL_PLATAFORMAS[i];
+  }
+  return null;
+}
+
+// Valida uma linha da aba Manual. Retorna { ok, motivo } ou { ok, dados }.
+function validarLinhaManual_(v) {
+  var produto = String(v['produto'] || '').replace(/\s+/g, ' ').trim();
+  var link = String(v['link afiliado'] || '').trim();
+  var por = parseNum_(v['preço por']);
+  var deBruto = String(v['preço de'] === undefined || v['preço de'] === null ? '' : v['preço de']).trim();
+  var de = parseNum_(v['preço de']);
+  var imagem = String(v['imagem'] || '').trim();
+  var faltando = [];
+  if (!produto) faltando.push('produto');
+  if (!link) faltando.push('link afiliado');
+  if (!(por > 0)) faltando.push('preço por');
+  if (faltando.length) return { ok: false, motivo: 'faltando ' + faltando.join(', ') };
+  if (!/^https?:\/\/\S+$/i.test(link)) return { ok: false, motivo: 'link afiliado deve comecar com http e nao ter espacos' };
+  if (deBruto !== '' && !(de > 0)) return { ok: false, motivo: 'preço de invalido' };
+  if (imagem && !/^https?:\/\/\S+$/i.test(imagem)) return { ok: false, motivo: 'imagem deve ser uma URL comecando com http' };
+
+  var obs = String(v['observação'] || '').trim();
+  var plat = normalizarPlataforma_(v['plataforma']);
+  var texto = String(v['plataforma'] || '').trim();
+  if (texto && !plat) return { ok: false, motivo: 'plataforma invalida "' + texto + '" (use Amazon, Mercado Livre, Shopee ou Outra)' };
+  var detectada = detectarPlataforma_(link);
+  if (!plat) plat = detectada || 'Outra';
+  else if (detectada === 'Amazon' && plat !== 'Amazon') {
+    // a divulgacao da Amazon e obrigatoria: o link manda mais que o campo
+    plat = 'Amazon';
+    obs = (obs ? obs + '; ' : '') + 'plataforma ajustada para Amazon pelo link';
+  }
+  var desconto = de > por ? arredonda2_((de - por) / de * 100) : 0;
+  return { ok: true, dados: {
+    produto: produto, link: link, precoPor: por, precoDe: de > por ? de : '', desconto: desconto,
+    cupom: String(v['cupom'] || '').trim(), imagem: imagem, nicho: String(v['nicho'] || '').trim() || 'geral',
+    obs: obs, plataforma: plat
+  } };
+}
+
+/**
+ * Move linhas novas e completas da aba Manual para a Fila como "aprovada".
+ * Idempotente: linhas com status "importada..." nunca sao reprocessadas; linhas com "erro: ..."
+ * sao reavaliadas (a usuaria corrige a linha e ela entra na proxima execucao).
+ * Chamar com o LockService de script ja obtido. Nunca lanca excecao.
+ */
+function importarManual_() {
+  var res = { importadas: 0, erros: 0, resumo: '' };
+  try {
+    var aba = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ABA.MANUAL);
+    if (!aba) { res.resumo = 'Aba Manual nao existe. Rode setup() para cria-la.'; return res; }
+    var ult = aba.getLastRow();
+    if (ult < 2) { res.resumo = 'Aba Manual vazia: nada a importar.'; return res; }
+    var nCols = MANUAL_HEADERS.length;
+    var vals = aba.getRange(2, 1, ult - 1, nCols).getValues();
+    var iSt = manualIdx_('status') - 1;
+
+    var fila = null;
+    var linksPendentes = {};
+    var cfg = null, planejados = null, aammdd = '', base = 0;
+    var agora = agora_();
+    var isoAgora = fmt_(agora, "yyyy-MM-dd'T'HH:mm:ssXXX");
+
+    for (var i = 0; i < vals.length; i++) {
+      var row = vals[i];
+      var stAtual = String(row[iSt] || '').trim();
+      if (/^importada/i.test(stAtual)) continue;
+      var v = {};
+      MANUAL_HEADERS.forEach(function (h, j) { v[h] = row[j]; });
+      // linha sem produto, link e preco por: nao e um cadastro (nada a avisar)
+      if (!String(v['produto'] || '').trim() && !String(v['link afiliado'] || '').trim() && !(parseNum_(v['preço por']) > 0)) continue;
+
+      var n = i + 2;
+      var chk = validarLinhaManual_(v);
+      if (chk.ok) {
+        if (!fila) {
+          fila = lerFila_();
+          fila.linhas.forEach(function (l) {
+            if (l.v['status'] === STATUS.CAPTADA || l.v['status'] === STATUS.APROVADA) {
+              linksPendentes[String(l.v['link afiliado'])] = true;
+            }
+          });
+          try { cfg = lerConfig_(); } catch (e0) { cfg = { slots: [] }; }
+          planejados = slotsPlanejados_(minutosDoDia_(agora), cfg.slots);
+          aammdd = fmt_(agora, 'yyMMddHHmm');
+          base = fila.linhas.length;
+        }
+        if (linksPendentes[chk.dados.link]) chk = { ok: false, motivo: 'duplicado: este link ja esta na Fila aguardando envio' };
+      }
+      if (!chk.ok) {
+        var msg = 'erro: ' + chk.motivo;
+        if (stAtual !== msg) {
+          aba.getRange(n, iSt + 1).setValue(msg);
+          registrarLog_('AVISO', 'manual', 'Linha ' + n + ' da aba Manual nao importada (' + chk.motivo + ').');
+        }
+        res.erros++;
+        continue;
+      }
+
+      var d = chk.dados;
+      var dadosCopy = { nome: d.produto, precoDe: d.precoDe === '' ? d.precoPor : d.precoDe, precoPor: d.precoPor,
+        desconto: d.desconto, link: d.link, cupom: d.cupom, plataforma: d.plataforma };
+      var copy = montarCopy_(dadosCopy, base + res.importadas);
+      var obj = {
+        'aprovar': true, 'status': STATUS.APROVADA, 'item_id': 'man-' + aammdd + '-' + n, 'produto': d.produto,
+        'preço de': d.precoDe, 'preço por': d.precoPor, '% off': d.desconto, 'nota': '', 'vendidos': '',
+        'comissão %': '', 'link afiliado': d.link, 'sub_id': '', 'nicho': d.nicho,
+        'slot': planejados[res.importadas % planejados.length], 'imagem': d.imagem, 'cupom': d.cupom,
+        'copy pronta': copy.html, 'copy whatsapp': copy.wpp, 'data envio': '', 'data captura': isoAgora,
+        'observação': (d.obs ? d.obs + '; ' : '') + 'origem: aba Manual', 'score': SCORE_MANUAL, 'tentativas': 0,
+        'plataforma': d.plataforma
+      };
+      anexarFila_(fila.aba, [obj]);
+      // marca na hora: se algo falhar depois, a linha ja nao sera importada de novo
+      aba.getRange(n, iSt + 1).setValue('importada ' + fmt_(agora, 'dd/MM/yyyy HH:mm'));
+      if (String(row[manualIdx_('data cadastro') - 1]) === '') aba.getRange(n, manualIdx_('data cadastro')).setValue(isoAgora);
+      linksPendentes[d.link] = true;
+      res.importadas++;
+    }
+    if (res.importadas || res.erros) {
+      res.resumo = 'Aba Manual: ' + res.importadas + ' importada(s) para a Fila (ja aprovadas), ' + res.erros + ' com erro (veja a coluna status).';
+      registrarLog_('INFO', 'manual', res.resumo);
+    } else {
+      res.resumo = 'Aba Manual: nada novo para importar.';
+    }
+  } catch (e) {
+    registrarLog_('ERRO', 'manual', redigir_(String(e && e.stack || e)));
+    res.resumo = 'Erro ao importar a aba Manual: ' + redigir_(String(e && e.message || e));
+  }
+  return res;
 }

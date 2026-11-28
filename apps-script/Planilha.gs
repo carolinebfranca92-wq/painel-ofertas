@@ -7,14 +7,37 @@ var FILA_HEADERS = [
   'aprovar', 'status', 'item_id', 'produto', 'preço de', 'preço por', '% off',
   'nota', 'vendidos', 'comissão %', 'link afiliado', 'sub_id', 'nicho', 'slot',
   'imagem', 'cupom', 'copy pronta', 'copy whatsapp', 'data envio',
-  'data captura', 'observação', 'score', 'tentativas'
+  'data captura', 'observação', 'score', 'tentativas', 'plataforma'
 ];
+// ATENCAO: novas colunas da Fila entram SEMPRE no fim. As posicoes antigas nao podem mudar,
+// pois a planilha em producao ja tem dados nelas. A coluna 'plataforma' vazia vale "Shopee".
+
 // Colunas gravadas como texto puro (evita que o Sheets "interprete" datas e formulas).
 var FILA_COLUNAS_TEXTO = [
   'status', 'item_id', 'produto', 'link afiliado', 'sub_id', 'nicho', 'slot',
   'imagem', 'cupom', 'copy pronta', 'copy whatsapp', 'data envio',
-  'data captura', 'observação'
+  'data captura', 'observação', 'plataforma'
 ];
+
+// Aba Manual (Amazon / Mercado Livre sem API): [titulo, nota explicativa].
+var MANUAL_CAMPOS = [
+  ['data cadastro', 'Automatico: preenchida quando voce edita a linha (ou na importacao). Nao precisa preencher.'],
+  ['plataforma', 'Escolha na lista: Amazon, Mercado Livre, Shopee ou Outra. Se ficar vazia, o robo tenta descobrir pelo link.'],
+  ['produto', 'Obrigatorio. Nome do produto como aparecera na oferta.'],
+  ['link afiliado', 'Obrigatorio. Link de afiliado com o SEU tracking ID, comecando com http. Amazon: SiteStripe, opcao "Texto". Mercado Livre: Central de Afiliados ou Barra de Afiliados.'],
+  ['preço de', 'Opcional. Preco antigo (R$). Se for maior que o preco por, o robo calcula o % OFF.'],
+  ['preço por', 'Obrigatorio. Preco atual (R$). Confira no app antes de preencher.'],
+  ['cupom', 'Opcional. Codigo do cupom, se houver.'],
+  ['imagem', 'Opcional. URL da imagem (comecando com http). Sem imagem, a oferta vai como mensagem de texto.'],
+  ['nicho', 'Opcional. Ex.: casa, beleza, tech. Se vazio, vira "geral".'],
+  ['observação', 'Opcional. Anotacao livre (vai para a observacao da Fila).'],
+  ['status', 'Automatico. Vazio = ainda nao importada. "importada ..." = ja foi para a Fila (nao importa de novo). "erro: ..." = corrija a linha e ela sera tentada de novo.']
+];
+var MANUAL_HEADERS = MANUAL_CAMPOS.map(function (c) { return c[0]; });
+var MANUAL_PLATAFORMAS = ['Amazon', 'Mercado Livre', 'Shopee', 'Outra'];
+// Itens manuais passam na frente dos automaticos dentro do mesmo slot (a usuaria os escolheu a dedo).
+var SCORE_MANUAL = 1000;
+
 var BRUTO_HEADERS = [
   'data captura', 'nicho', 'palavra-chave', 'item_id', 'produto', 'preço',
   'preço min', 'preço max', '% off', 'nota', 'vendidos', 'comissão %',
@@ -36,6 +59,12 @@ function filaIdx_(nome) {
   return i + 1;
 }
 
+function manualIdx_(nome) {
+  var i = MANUAL_HEADERS.indexOf(nome);
+  if (i < 0) throw new Error('Coluna inexistente na aba Manual: ' + nome);
+  return i + 1;
+}
+
 function obterAba_(nome) {
   var aba = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(nome);
   if (!aba) throw new Error('Aba "' + nome + '" nao encontrada. Rode setup() primeiro.');
@@ -48,6 +77,56 @@ function formatarCabecalho_(aba, headers) {
   r.setFontWeight('bold');
   r.setBackground('#e8eaed');
   aba.setFrozenRows(1);
+}
+
+// Escreve apenas os titulos que estao VAZIOS (nunca sobrescreve titulo existente nem dados).
+// Garante colunas na grade. Retorna a lista de titulos adicionados.
+function garantirCabecalho_(aba, headers) {
+  var n = headers.length;
+  var max = aba.getMaxColumns();
+  if (max < n) aba.insertColumnsAfter(max, n - max);
+  var atual = aba.getRange(1, 1, 1, n).getValues()[0];
+  var add = [];
+  for (var i = 0; i < n; i++) {
+    var cel = String(atual[i] === undefined || atual[i] === null ? '' : atual[i]).trim();
+    if (cel === headers[i]) continue;
+    if (cel === '') {
+      var r = aba.getRange(1, i + 1);
+      r.setValue(headers[i]);
+      r.setFontWeight('bold');
+      r.setBackground('#e8eaed');
+      add.push(headers[i]);
+    } else {
+      registrarLog_('AVISO', 'planilha', 'Cabecalho da aba "' + aba.getName() + '" na coluna ' + (i + 1) +
+        ' e "' + cel + '" (esperado "' + headers[i] + '"). Nao alterado.');
+    }
+  }
+  return add;
+}
+
+// Migra a Fila de producao: acrescenta no fim as colunas novas (hoje: 'plataforma').
+// Seguro e barato: so escreve se algum titulo estiver vazio.
+function migrarCabecalhoFila_(aba) {
+  var add = garantirCabecalho_(aba, FILA_HEADERS);
+  if (add.indexOf('plataforma') >= 0) {
+    aba.getRange(2, filaIdx_('plataforma'), Math.max(aba.getMaxRows() - 1, 1), 1).setNumberFormat('@');
+  }
+  if (add.length) registrarLog_('INFO', 'planilha', 'Cabecalho da Fila atualizado (colunas adicionadas: ' + add.join(', ') + ').');
+  return add;
+}
+
+function formatarManual_(aba) {
+  garantirCabecalho_(aba, MANUAL_HEADERS);
+  aba.getRange(1, 1, 1, MANUAL_HEADERS.length).setNotes([MANUAL_CAMPOS.map(function (c) { return c[1]; })]);
+  aba.setFrozenRows(1);
+  var linhas = Math.max(aba.getMaxRows() - 1, 1);
+  ['data cadastro', 'plataforma', 'produto', 'link afiliado', 'cupom', 'imagem', 'nicho', 'observação', 'status']
+    .forEach(function (nome) { aba.getRange(2, manualIdx_(nome), linhas, 1).setNumberFormat('@'); });
+  var regra = SpreadsheetApp.newDataValidation().requireValueInList(MANUAL_PLATAFORMAS, true).build();
+  aba.getRange(2, manualIdx_('plataforma'), linhas, 1).setDataValidation(regra);
+  var larguras = { 'data cadastro': 130, 'plataforma': 120, 'produto': 280, 'link afiliado': 300, 'preço de': 90,
+    'preço por': 90, 'cupom': 100, 'imagem': 200, 'nicho': 90, 'observação': 200, 'status': 220 };
+  Object.keys(larguras).forEach(function (k) { aba.setColumnWidth(manualIdx_(k), larguras[k]); });
 }
 
 function criarAbas_() {
@@ -104,7 +183,12 @@ function criarAbas_() {
         STATUS.EXPIRADA, STATUS.DESCARTADA], true).build();
     f.aba.getRange(2, filaIdx_('status'), f.aba.getMaxRows() - 1, 1).setDataValidation(regra);
     f.aba.setColumnWidth(filaIdx_('produto'), 280);
+  } else {
+    migrarCabecalhoFila_(f.aba); // Fila de producao: acrescenta colunas novas no fim, sem tocar nos dados
   }
+
+  var mn = garantir(ABA.MANUAL);
+  if (mn.nova || String(mn.aba.getRange(1, 1).getValue()).trim() === '') formatarManual_(mn.aba);
 
   var l = garantir(ABA.LOG);
   if (l.nova) formatarCabecalho_(l.aba, LOG_HEADERS);
@@ -174,6 +258,7 @@ function iso_(v) {
 
 function lerFila_() {
   var aba = obterAba_(ABA.FILA);
+  migrarCabecalhoFila_(aba); // no-op quando o cabecalho ja esta completo
   var ult = aba.getLastRow();
   var linhas = [];
   if (ult >= 2) {

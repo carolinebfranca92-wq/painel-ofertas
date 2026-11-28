@@ -11,6 +11,7 @@ var ABA = {
   BRUTO: 'Bruto',
   HIST: 'Historico_Preco',
   FILA: 'Fila',
+  MANUAL: 'Manual',
   LOG: 'Log'
 };
 

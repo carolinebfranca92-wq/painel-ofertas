@@ -103,7 +103,7 @@ As credenciais ficam **somente** em Propriedades do script. Não ficam no códig
 5. Rode `setup` de novo se a primeira execução parou na autorização. Ao terminar, a planilha mostra uma mensagem e ganha as abas **Config, Bruto, Historico_Preco, Fila, Log**, e os **gatilhos** são criados (veja em **Gatilhos**, ícone de relógio: 3 capturas por dia e 1 envio a cada 30 min).
 6. Volte à planilha e recarregue a página (F5). Aparece o menu **Ofertas**.
 
-O `setup()` pode ser rodado de novo sem perder o que você já configurou na aba `Config`.
+O `setup()` pode ser rodado de novo sem perder o que você já configurou na aba `Config`, nem os dados da `Fila` e da `Manual`. Ao atualizar uma planilha antiga, rode o `setup()` de novo: ele cria a aba `Manual` e acrescenta a coluna `plataforma` no fim da `Fila`.
 
 ---
 
@@ -144,6 +144,38 @@ Cada link é gerado com os sub_ids `[tg, slot, nicho, AAMMDD]` (ex.: `tg-noite-c
 ## Modo automático (desligado por padrão)
 
 Na aba `Config`, `modo_automatico = TRUE` faz o robô aprovar sozinho os `auto_top_n` melhores itens de cada captura (maior comissão x desconto). **Isso retira a curadoria humana**: itens podem ser publicados sem você ter visto. Deixe `FALSE` enquanto não confiar nos filtros. Itens aprovados assim aparecem com a observação "aprovada pelo modo automático".
+
+## Ofertas da Amazon e do Mercado Livre (aba Manual)
+
+Amazon e Mercado Livre não têm API disponível para você (a API de Criadores da Amazon exige 10 vendas em 30 dias; o Mercado Livre não tem API de afiliados). Por isso essas ofertas entram **semi-manualmente**, pela aba `Manual`. O robô **nunca** acessa páginas da Amazon ou do Mercado Livre.
+
+**Como usar**
+
+1. **Pegue o link de afiliado.**
+   - Amazon: com a conta de Associados logada, abra o produto e use a barra **SiteStripe** no topo. Clique em **Texto** e copie o link (ele já leva o seu tracking ID, ex.: `?tag=seuid-20`).
+   - Mercado Livre: use a **Central de Afiliados** (gerador de links) ou a **Barra de Afiliados** / extensão do navegador, e copie o link de afiliado gerado.
+2. **Confira o preço no app** da loja antes de preencher. O robô não verifica preço.
+3. **Preencha uma linha** na aba `Manual`: plataforma (lista), produto, link afiliado, preço por (obrigatórios) e, se quiser, preço de, cupom, imagem (URL), nicho e observação. As colunas `data cadastro` e `status` são automáticas (passe o mouse no título de cada coluna para ver a explicação).
+4. **Pronto.** Na próxima captura, envio automático (a cada 30 min) ou ao clicar em **Ofertas > Importar aba Manual**, a linha vira um item **já aprovado** na `Fila` e sai no próximo slot, junto com a cópia de WhatsApp no seu chat privado. Itens manuais saem na frente dos automáticos dentro do mesmo slot. Se quiser segurar, desmarque **aprovar** na Fila.
+
+**Status da linha na aba Manual**
+
+- vazio: ainda não importada.
+- `importada ...`: já está na Fila. Nunca é importada duas vezes (para repostar, crie outra linha).
+- `erro: motivo`: faltou produto, link ou preço por, o link não começa com `http`, plataforma inválida, link duplicado na Fila etc. Corrija a linha e ela será tentada de novo sozinha.
+
+**Detalhes**
+
+- Sem `preço de` (ou com `preço de` menor ou igual ao `preço por`), a oferta sai como "Por R$ X", sem % OFF. Com `preço de` maior, o % OFF é calculado.
+- Sem imagem, a oferta vai como mensagem de texto (o link mostra a prévia).
+- Itens manuais não têm `sub_id` (a Amazon e o Mercado Livre rastreiam pelo tracking ID dentro do próprio link).
+- A coluna `plataforma` da Fila foi adicionada no fim da tabela. As ofertas da Shopee ficam com `Shopee` (linhas antigas, com a coluna vazia, contam como Shopee).
+
+**Amazon: divulgação obrigatória**
+
+- Toda oferta da Amazon leva a linha "Link de afiliado Amazon." no texto do Telegram e do WhatsApp. O robô também acrescenta essa linha se você editar a cópia e apagá-la, e trata como Amazon qualquer link de domínio Amazon, mesmo que a plataforma escolhida seja outra.
+- Coloque na **descrição do canal** (e do grupo de WhatsApp, se possível): "Como participante do Programa de Associados da Amazon, sou remunerado pelas compras qualificadas efetuadas."
+- Não use o link de afiliado fora do que o programa permite e não mostre preços "ao vivo" como se fossem garantidos: o aviso de que preço e estoque podem mudar já vai em todo texto.
 
 ---
 
