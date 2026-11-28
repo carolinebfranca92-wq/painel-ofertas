@@ -57,6 +57,15 @@ Seções: Próximos passos, Kanban, Métricas, Campanhas, Decisões e Links.
 3. Teste "Esqueci a senha" com um dos emails: o link recebido deve abrir o painel e pedir a nova senha.
 4. Abra o painel em dois aparelhos, mova uma tarefa em um e veja se aparece no outro (o selo "ao vivo" indica que a atualização automática está ativa; se ficar "manual", o painel continua funcionando e atualiza ao voltar para a aba).
 
+## Instalar como aplicativo
+
+O painel pode ser instalado no celular ou tablet e abre em tela cheia, como um app, com o ícone "Ofertas".
+
+- **Android (Chrome):** abra o endereço do painel, toque no menu (três pontinhos) e em **Instalar app** (ou **Adicionar à tela inicial**).
+- **iPhone e iPad (Safari):** abra o endereço do painel, toque em **Compartilhar** e depois em **Adicionar à Tela de Início**. No iOS só o Safari instala; o Chrome do iPhone não mostra essa opção.
+
+Os dados e o login continuam vindo do Supabase e exigem internet. O app guarda apenas os arquivos da tela e, quando há atualização no site, ela chega sozinha na próxima abertura com internet.
+
 ## Projeto pausado por inatividade
 
 No plano gratuito, o Supabase **pausa o projeto após cerca de 1 semana sem uso**. Quando isso acontece, o painel mostra erro de conexão. Para reativar:
@@ -79,6 +88,7 @@ Abra http://localhost:8000/ (lembre de incluir essa URL nas Redirect URLs).
 
 - `index.html`, `app.js`, `styles.css`: o site.
 - `config.js`: URL e chave do Supabase e links opcionais.
+- `manifest.webmanifest`, `sw.js`, `icons/`, `apple-touch-icon.png`: instalação como aplicativo (PWA).
 - `supabase/schema.sql`: tabelas, função `is_membro()` e regras RLS.
 - `supabase/seed.sql`: membros, tarefas iniciais e calendário de campanhas.
 - `.nojekyll`: faz o GitHub Pages servir os arquivos como estão.

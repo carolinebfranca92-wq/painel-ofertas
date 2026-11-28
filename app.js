@@ -601,4 +601,11 @@ async function boot() {
   try { const { data } = await sb.auth.getSession(); if (!data.session) showLogin(); }
   catch (e) { showLogin(); }
 }
+// App instalavel (PWA): registra o service worker (caminho relativo, funciona no GitHub Pages).
+function registrarSW() {
+  if (!("serviceWorker" in navigator)) return;
+  const reg = () => navigator.serviceWorker.register("sw.js", { scope: "./" }).catch((e) => console.warn("Service worker não registrado:", e));
+  if (document.readyState === "complete") reg(); else window.addEventListener("load", reg);
+}
+registrarSW();
 boot();
