@@ -7,7 +7,7 @@ window.PAINEL_CONFIG = {
 
   // Opcionais: deixe "" para esconder/desativar o botao na aba Links
   LINK_PLANILHA: "",    // link da planilha Google (Apps Script)
-  LINK_TELEGRAM: "",    // link do canal do Telegram
-  LINK_GRUPO_WPP: "",   // link de convite do grupo WhatsApp
+  LINK_TELEGRAM: "",    // https://web.telegram.org/k/#@achadinhosdodia20
+  LINK_GRUPO_WPP: "",   // https://chat.whatsapp.com/KrJUGuSA5xYCwsjDN998F7
   LINK_GUIA: ""         // link do guia/manual interno (Doc, Notion etc.)
 };
