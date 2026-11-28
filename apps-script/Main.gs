@@ -12,6 +12,7 @@ function onOpen() {
     .addItem('Buscar agora', 'menuBuscarAgora')
     .addItem('Enviar aprovadas agora', 'menuEnviarAgora')
     .addItem('Importar aba Manual', 'menuImportarManual')
+    .addItem('Registrar métricas de hoje', 'menuRegistrarMetricas')
     .addItem('Recriar gatilhos', 'recriarGatilhos')
     .addItem('Testar Telegram', 'menuTestarTelegram')
     .addToUi();
@@ -28,13 +29,16 @@ function setup() {
     .filter(function (k) { return !PropertiesService.getScriptProperties().getProperty(k); });
   var msg = 'Setup concluido. Abas criadas: ' + (criadas.length ? criadas.join(', ') : 'nenhuma (ja existiam)') + '.';
   if (faltando.length) msg += ' ATENCAO: faltam Propriedades do script: ' + faltando.join(', ') + '.';
+  if (!PropertiesService.getScriptProperties().getProperty('SUPABASE_SERVICE_KEY')) {
+    msg += ' Aviso: SUPABASE_SERVICE_KEY ausente; as metricas diarias serao gravadas so na aba Metricas (veja o guia).';
+  }
   Logger.log(msg);
   avisar_(msg);
   return msg;
 }
 
 function recriarGatilhos() {
-  var nossos = { capturarOfertas: 1, enviarAprovadas: 1 };
+  var nossos = { capturarOfertas: 1, enviarAprovadas: 1, registrarMetricasDiarias: 1 };
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (nossos[t.getHandlerFunction()]) ScriptApp.deleteTrigger(t);
   });
@@ -44,7 +48,10 @@ function recriarGatilhos() {
       .atHour(hm[0]).nearMinute(hm[1]).everyDays(1).inTimezone(TZ).create();
   });
   ScriptApp.newTrigger('enviarAprovadas').timeBased().everyMinutes(30).create();
-  Logger.log('Gatilhos recriados: 3 capturas por dia e envio a cada 30 minutos.');
+  // Metricas do dia: ~23:40 (executa entre 23:40 e ~23:55, ainda no mesmo dia em America/Bahia).
+  ScriptApp.newTrigger('registrarMetricasDiarias').timeBased()
+    .atHour(23).nearMinute(40).everyDays(1).inTimezone(TZ).create();
+  Logger.log('Gatilhos recriados: 3 capturas por dia, envio a cada 30 minutos e metricas diarias ~23:40.');
 }
 
 function menuBuscarAgora() {
@@ -71,6 +78,12 @@ function menuImportarManual() {
     lock.releaseLock();
   }
   avisar_(r.resumo);
+  return r;
+}
+
+function menuRegistrarMetricas() {
+  var r = registrarMetricasDiarias();
+  avisar_(r && r.resumo ? r.resumo : 'Metricas registradas. Veja a aba Metricas e o Log.');
   return r;
 }
 
@@ -609,4 +622,193 @@ function importarManual_() {
     res.resumo = 'Erro ao importar a aba Manual: ' + redigir_(String(e && e.message || e));
   }
   return res;
+}
+
+// ----------------------------------------------------------- Metricas diarias
+// Gatilho diario (~23:40) e menu "Registrar métricas de hoje". Preenche no Supabase SOMENTE as colunas
+// que o robo conhece: data, posts_tg, membros_tg, pedidos, comissao_shopee (e nota, se estiver vazia).
+// Campos digitados a mao (membros_wpp, posts_wpp, entradas, saidas, cliques, comissao_amazon,
+// comissao_ml, tempo_min) nunca sao enviados, entao nunca sao sobrescritos.
+//
+// Por que isso e seguro: no POST com "Prefer: resolution=merge-duplicates" o PostgREST gera
+// INSERT ... ON CONFLICT (data) DO UPDATE SET <colunas presentes no corpo> = EXCLUDED.<...>.
+// Colunas ausentes do corpo nao entram no UPDATE. Reforcamos com ?columns=<chaves do corpo>, que
+// manda o PostgREST ignorar qualquer outra chave. Fontes que falham (Shopee, Telegram) sao OMITIDAS
+// do corpo em vez de enviar 0, para nao apagar um valor correto ja gravado.
+
+// Quantos posts sairam para o Telegram na data (yyyy-MM-dd): status enviada_tg/enviada_wpp com 'data envio' do dia.
+function contarPostsTelegram_(linhasFila, dataStr) {
+  var n = 0;
+  linhasFila.forEach(function (l) {
+    var st = l.v['status'];
+    if (st !== STATUS.ENVIADA_TG && st !== STATUS.ENVIADA_WPP) return;
+    if (String(l.v['data envio']).substring(0, 10) === dataStr) n++;
+  });
+  return n;
+}
+
+// Janela do dia em unix segundos, no fuso do projeto (America/Bahia).
+function janelaDoDiaSeg_(dataStr) {
+  var offset = fmt_(new Date(dataStr + 'T12:00:00Z'), 'XXX');
+  var ini = Math.floor(new Date(dataStr + 'T00:00:00' + offset).getTime() / 1000);
+  return { inicio: ini, fim: ini + 86400 - 1 };
+}
+
+function supabaseCabecalhos_(chave, extra) {
+  var h = { apikey: chave, Authorization: 'Bearer ' + chave };
+  Object.keys(extra || {}).forEach(function (k) { h[k] = extra[k]; });
+  return h;
+}
+
+function supabaseUrlTabela_() {
+  return SUPABASE_URL + '/rest/v1/' + SUPABASE_TABELA_METRICAS;
+}
+
+// Le a nota do dia. Retorna { ok, existe, nota }. Nunca lanca excecao.
+function supabaseLerNota_(chave, dataStr) {
+  try {
+    var resp = UrlFetchApp.fetch(supabaseUrlTabela_() + '?data=eq.' + encodeURIComponent(dataStr) + '&select=nota', {
+      method: 'get',
+      headers: supabaseCabecalhos_(chave, { Accept: 'application/json' }),
+      muteHttpExceptions: true
+    });
+    var st = resp.getResponseCode();
+    if (st < 200 || st >= 300) return { ok: false };
+    var arr = JSON.parse(resp.getContentText());
+    if (!Array.isArray(arr)) return { ok: false };
+    return { ok: true, existe: arr.length > 0, nota: arr.length ? arr[0].nota : null };
+  } catch (e) {
+    return { ok: false };
+  }
+}
+
+// Upsert de uma linha por data. corpo so contem as colunas do robo. Nunca lanca excecao.
+function supabaseUpsertMetricas_(chave, corpo) {
+  var url = supabaseUrlTabela_() + '?on_conflict=data&columns=' + Object.keys(corpo).join(',');
+  try {
+    var resp = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      headers: supabaseCabecalhos_(chave, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+      payload: JSON.stringify(corpo),
+      muteHttpExceptions: true
+    });
+    var st = resp.getResponseCode();
+    if (st >= 200 && st < 300) return { ok: true, status: st };
+    var txt = redigir_(String(resp.getContentText() || '')).substring(0, 300);
+    var dica = '';
+    if (st === 401 || st === 403) dica = ' DICA: confira SUPABASE_SERVICE_KEY (precisa ser a chave service_role, sem espacos).';
+    else if (st === 404) dica = ' DICA: tabela metricas_diarias nao encontrada; rode supabase/schema.sql.';
+    else if (st === 400) dica = ' DICA: coluna ou tipo inesperado na tabela metricas_diarias.';
+    return { ok: false, status: st, erro: 'HTTP ' + st + ' ' + txt + dica };
+  } catch (e) {
+    return { ok: false, status: 0, erro: redigir_(String(e && e.message || e)) };
+  }
+}
+
+function registrarMetricasDiarias() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) {
+    Logger.log('Metricas ignoradas: outra execucao em andamento.');
+    return { resumo: 'Outra execucao em andamento. Tente novamente em instantes.' };
+  }
+  try {
+    return registrarMetricasCore_(hojeStr_());
+  } catch (e) {
+    registrarLog_('ERRO', 'metricas', redigir_(String(e && e.stack || e)));
+    return { resumo: 'Erro ao registrar metricas: ' + redigir_(String(e && e.message || e)) };
+  } finally {
+    descarregarLog_();
+    lock.releaseLock();
+  }
+}
+
+function registrarMetricasCore_(dataStr) {
+  var agora = agora_();
+  var corpo = { data: dataStr };
+  var falhas = [];
+
+  // 1) posts enviados ao Telegram hoje (da Fila)
+  var postsTg = null;
+  try {
+    postsTg = contarPostsTelegram_(lerFila_().linhas, dataStr);
+    corpo.posts_tg = postsTg;
+  } catch (e1) {
+    falhas.push('posts');
+    registrarLog_('AVISO', 'metricas', 'Nao foi possivel contar os posts da Fila: ' + redigir_(String(e1 && e1.message || e1)));
+  }
+
+  // 2) membros do canal
+  var membros = null;
+  try {
+    var m = telegramContarMembros_(segredo_('TELEGRAM_CHAT_ID'));
+    if (m.ok) { membros = m.total; corpo.membros_tg = membros; }
+    else { falhas.push('membros'); registrarLog_('AVISO', 'metricas', 'getChatMemberCount falhou: ' + m.erro); }
+  } catch (e2) {
+    falhas.push('membros');
+    registrarLog_('AVISO', 'metricas', 'getChatMemberCount falhou: ' + redigir_(String(e2 && e2.message || e2)));
+  }
+
+  // 3) pedidos e comissao Shopee do dia (falha NAO derruba o restante)
+  var pedidos = null, comissao = null;
+  try {
+    var j = janelaDoDiaSeg_(dataStr);
+    var conv = buscarConversoesPeriodo_(j.inicio, j.fim);
+    if (conv.ok) {
+      pedidos = conv.pedidos;
+      comissao = conv.comissao;
+      corpo.pedidos = pedidos;
+      corpo.comissao_shopee = comissao;
+    } else {
+      falhas.push('shopee');
+      registrarLog_('ERRO', 'metricas', 'conversionReport falhou; pedidos e comissao Shopee nao foram atualizados: ' + conv.erro);
+    }
+  } catch (e3) {
+    falhas.push('shopee');
+    registrarLog_('ERRO', 'metricas', 'conversionReport falhou: ' + redigir_(String(e3 && e3.message || e3)));
+  }
+
+  // 4) Supabase (so com a chave service_role em Propriedades do script)
+  var statusSupa = '';
+  var nota = null;
+  var chave = segredoOpcional_('SUPABASE_SERVICE_KEY');
+  if (!chave) {
+    statusSupa = 'sem chave';
+    registrarLog_('AVISO', 'metricas', 'SUPABASE_SERVICE_KEY nao configurada: metricas gravadas apenas na aba Metricas.');
+  } else {
+    // "nota" so e enviada se estiver vazia (ou se o dia ainda nao existir), para nao apagar texto digitado
+    var ln = supabaseLerNota_(chave, dataStr);
+    if (ln.ok && (!ln.existe || String(ln.nota === null || ln.nota === undefined ? '' : ln.nota).trim() === '')) {
+      nota = 'Registro automático (Telegram e Shopee).' + (falhas.indexOf('shopee') >= 0 ? ' Shopee indisponível neste registro.' : '');
+      corpo.nota = nota;
+    } else if (!ln.ok) {
+      registrarLog_('AVISO', 'metricas', 'Nao foi possivel ler a nota do dia no Supabase; nota nao sera enviada.');
+    }
+    var up = supabaseUpsertMetricas_(chave, corpo);
+    if (up.ok) {
+      statusSupa = 'ok';
+    } else {
+      statusSupa = 'erro ' + up.status;
+      registrarLog_('ERRO', 'metricas', 'Supabase nao gravou as metricas de ' + dataStr + ': ' + up.erro);
+    }
+  }
+
+  // 5) backup na aba Metricas (sempre)
+  try {
+    gravarMetricaPlanilha_({
+      'data': dataStr, 'membros_tg': membros, 'posts_tg': postsTg, 'pedidos': pedidos,
+      'comissao_shopee': comissao, 'supabase': statusSupa, 'nota': nota,
+      'registrado em': fmt_(agora, "yyyy-MM-dd'T'HH:mm:ssXXX")
+    });
+  } catch (e4) {
+    registrarLog_('ERRO', 'metricas', 'Falha ao gravar a aba Metricas: ' + redigir_(String(e4 && e4.message || e4)));
+  }
+
+  var resumo = 'Metricas de ' + dataStr + ': posts Telegram ' + (postsTg === null ? 'n/d' : postsTg) +
+    ', membros ' + (membros === null ? 'n/d' : membros) +
+    ', pedidos Shopee ' + (pedidos === null ? 'n/d' : pedidos) +
+    ', comissao Shopee ' + (comissao === null ? 'n/d' : 'R$ ' + comissao.toFixed(2)) +
+    '. Supabase: ' + statusSupa + '.' + (falhas.length ? ' Falhas: ' + falhas.join(', ') + ' (veja o Log).' : '');
+  registrarLog_('INFO', 'metricas', resumo);
+  return { resumo: resumo, corpo: corpo, supabase: statusSupa, falhas: falhas };
 }

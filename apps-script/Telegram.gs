@@ -63,3 +63,10 @@ function telegramEnviarFilaWpp_(textoWpp) {
   }, 'fila-wpp');
   return r.ok ? { ok: true } : { ok: false, erro: r.erro };
 }
+
+/** Numero de membros do canal/grupo (Bot API getChatMemberCount). Retorna { ok, total } ou { ok:false, erro }. */
+function telegramContarMembros_(chatId) {
+  var r = telegramChamar_('getChatMemberCount', { chat_id: chatId }, 'membros');
+  if (r.ok && typeof r.resultado === 'number' && isFinite(r.resultado)) return { ok: true, total: Math.floor(r.resultado) };
+  return { ok: false, erro: r.ok ? 'resposta inesperada do Telegram' : r.erro };
+}

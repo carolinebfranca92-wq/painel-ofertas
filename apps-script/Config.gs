@@ -12,6 +12,7 @@ var ABA = {
   HIST: 'Historico_Preco',
   FILA: 'Fila',
   MANUAL: 'Manual',
+  METRICAS: 'Metricas',
   LOG: 'Log'
 };
 
@@ -53,6 +54,38 @@ var SHOPEE_COMISSAO_E_FRACAO = true;
 // URL de origem usada em generateShortLink: 'productLink' ou 'offerLink'.
 var SHOPEE_CAMPO_ORIGEM_LINK = 'productLink';
 /* ===================== FIM DO BLOCO DE SUPOSICOES ==================== */
+
+/* =====================================================================
+ * BLOCO DE SUPOSICOES: conversionReport (metricas diarias de pedidos e
+ * comissao da Shopee). NAO foi conferido na documentacao oficial (fica
+ * atras do login). Se o Log mostrar "Cannot query field" ou "Unknown
+ * argument" em 'metricas:conversionReport', ajuste SOMENTE este bloco.
+ * Pedidos e comissao do dia so vao para o Supabase quando esta chamada
+ * funciona; se der erro, essas duas colunas ficam intactas.
+ * ===================================================================== */
+var SHOPEE_CONV = {
+  consulta: 'conversionReport',
+  argInicio: 'purchaseTimeStart',          // unix segundos (inicio do dia em America/Bahia)
+  argFim: 'purchaseTimeEnd',               // unix segundos (fim do dia)
+  argLimite: 'limit',                      // itens por pagina (suposicao)
+  argScroll: 'scrollId',                   // paginacao: enviar o scrollId devolvido em pageInfo
+  limite: 500,
+  maxPaginas: 20,                          // trava de seguranca contra laco infinito
+  campoComissao: 'estimatedTotalCommission', // comissao estimada total de cada conversao
+  campoConversao: 'conversionId',          // identificador da conversao (usado so como reserva de contagem)
+  campoPedidos: 'orders',                  // lista de pedidos dentro de cada conversao ('' = contar conversoes)
+  campoPedidoId: 'orderId',                // identificador do pedido dentro de campoPedidos
+  campoNos: 'nodes',
+  campoPageInfo: 'pageInfo',
+  campoTemMais: 'hasNextPage',
+  campoScrollRetorno: 'scrollId'
+};
+/* ===================== FIM DO BLOCO DE SUPOSICOES ==================== */
+
+/* Supabase (tabela public.metricas_diarias). A URL e publica; a chave service_role NUNCA
+ * fica aqui: so em Propriedades do script (SUPABASE_SERVICE_KEY). */
+var SUPABASE_URL = 'https://fzsustrwzbrargtddxxj.supabase.co';
+var SUPABASE_TABELA_METRICAS = 'metricas_diarias';
 
 // Parametros padrao da aba Config: [chave, valor, descricao]
 var CONFIG_PADRAO = [

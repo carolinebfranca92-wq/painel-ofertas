@@ -89,6 +89,7 @@ As credenciais ficam **somente** em Propriedades do script. Não ficam no códig
 | `TELEGRAM_BOT_TOKEN` | Token que o BotFather deu |
 | `TELEGRAM_CHAT_ID` | Canal (`@canal` ou `-100...`) |
 | `TELEGRAM_FILA_WPP_CHAT_ID` | Seu chat privado (número) |
+| `SUPABASE_SERVICE_KEY` | (opcional) chave `service_role` do Supabase, só para as métricas diárias. Veja a seção "Métricas diárias automáticas" |
 
 4. Clique em **Salvar propriedades do script**. Sem espaços antes ou depois dos valores.
 
@@ -179,6 +180,30 @@ Amazon e Mercado Livre não têm API disponível para você (a API de Criadores 
 
 ---
 
+## Métricas diárias automáticas (Supabase)
+
+Todo dia, perto das 23:40 (horário da Bahia), o robô registra as métricas do dia na tabela `metricas_diarias` do painel e guarda uma cópia na aba **Metricas** da planilha. Para rodar na hora, use o menu **Ofertas > Registrar métricas de hoje**. Depois de colar a versão nova do código, rode **Ofertas > Recriar gatilhos** (ou `setup()`) uma vez para criar o gatilho diário.
+
+**O que o robô preenche sozinho:**
+
+| Coluna no painel | De onde vem |
+|---|---|
+| `posts_tg` | Linhas da Fila enviadas ao Telegram hoje |
+| `membros_tg` | Telegram (`getChatMemberCount` do `TELEGRAM_CHAT_ID`) |
+| `pedidos` e `comissao_shopee` | Shopee Open API (`conversionReport`), soma da comissão estimada do dia |
+| `nota` | Só se estiver vazia (texto "Registro automático...") |
+
+**O que continua manual (o robô nunca envia, então nunca sobrescreve):** membros e posts do WhatsApp, entradas, saídas, cliques, comissão da Amazon, comissão do Mercado Livre e tempo gasto. Se a Shopee ou o Telegram falharem, a coluna correspondente é omitida (não grava 0) e o motivo aparece na aba **Log**.
+
+### SUPABASE_SERVICE_KEY
+
+- **É secreta.** Ela ignora todas as regras de segurança do banco. Cole **somente** em Propriedades do script (Parte 6). **Nunca** coloque no `config.js`, no GitHub, em prints, planilha ou conversa.
+- **Onde achar:** Supabase > projeto > **Settings** > **API Keys** > aba **Legacy API Keys** > linha `service_role` > **Reveal** > copie.
+- **Onde colar:** Apps Script > Configurações do projeto > Propriedades do script > nome `SUPABASE_SERVICE_KEY`, valor = a chave (sem espaços) > Salvar.
+- **Sem a chave:** o robô não chama o Supabase, grava apenas a aba **Metricas** e registra um aviso no Log. Nada quebra.
+- **Se vazar:** no mesmo lugar do Supabase gere uma nova chave e troque a propriedade.
+- **Atenção no painel:** o formulário "Adicionar ou atualizar um dia" da aba Métricas substitui a linha inteira. Se usar esse formulário em um dia já registrado pelo robô, preencha também os campos automáticos, ou edite pela tabela, que altera um campo por vez.
+
 ## Parte 10. Limites e cotas (plano gratuito)
 
 - Cada execução do Apps Script pode durar até **6 minutos** (o robô para sozinho em ~4,5 min).
@@ -218,9 +243,10 @@ Os nomes abaixo foram levantados em fontes públicas de terceiros (integradores 
 7. **Preço "de"**: a API não informa o preço original, então o robô **calcula** `preço por / (1 - desconto)`. É uma estimativa.
 8. **generateShortLink**: `generateShortLink(input: { originUrl, subIds })` retornando `shortLink`, limite de quantidade/formato de sub_ids (o robô envia 4: canal, slot, nicho, data).
 9. Limites de requisições por minuto/hora da Open API.
+10. **conversionReport** (métricas diárias): argumentos `purchaseTimeStart`, `purchaseTimeEnd` (unix em segundos), `limit` e `scrollId` (paginação); campos `nodes { conversionId estimatedTotalCommission orders { orderId } }` e `pageInfo { hasNextPage scrollId }`. Os nomes ficam no bloco `SHOPEE_CONV` de `Config.gs`. Se o Log mostrar erro em `metricas:conversionReport`, corrija só esse bloco; pedidos e comissão ficam sem atualizar até lá, o resto das métricas segue normal.
 
 ## Segurança
 
-- Credenciais só em Propriedades do script. Não as cole em células, comentários ou prints.
+- Credenciais só em Propriedades do script (inclui a `SUPABASE_SERVICE_KEY`). Não as cole em células, comentários ou prints.
 - Compartilhe a planilha apenas com quem precisa. Quem pode editar a planilha pode ver o código do script.
-- O robô remove token e secret do texto de erros antes de gravar no Log.
+- O robô remove token, secret e a chave do Supabase do texto de erros antes de gravar no Log.

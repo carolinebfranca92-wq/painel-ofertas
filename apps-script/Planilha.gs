@@ -45,6 +45,8 @@ var BRUTO_HEADERS = [
 ];
 var HIST_HEADERS = ['item_id', 'data', 'preço'];
 var LOG_HEADERS = ['data', 'nível', 'origem', 'mensagem'];
+// Backup das metricas diarias automaticas (mesmos nomes de colunas do Supabase).
+var METRICAS_HEADERS = ['data', 'membros_tg', 'posts_tg', 'pedidos', 'comissao_shopee', 'supabase', 'nota', 'registrado em'];
 
 var STATUS = {
   CAPTADA: 'captada', APROVADA: 'aprovada', ENVIADA_TG: 'enviada_tg',
@@ -190,6 +192,9 @@ function criarAbas_() {
   var mn = garantir(ABA.MANUAL);
   if (mn.nova || String(mn.aba.getRange(1, 1).getValue()).trim() === '') formatarManual_(mn.aba);
 
+  var mt = garantir(ABA.METRICAS);
+  if (mt.nova) formatarCabecalho_(mt.aba, METRICAS_HEADERS);
+
   var l = garantir(ABA.LOG);
   if (l.nova) formatarCabecalho_(l.aba, LOG_HEADERS);
 
@@ -228,7 +233,7 @@ function registrarLog_(nivel, origem, msg) {
 // Remove segredos conhecidos de qualquer texto antes de logar.
 function redigir_(texto) {
   var props = PropertiesService.getScriptProperties();
-  ['SHOPEE_SECRET', 'TELEGRAM_BOT_TOKEN'].forEach(function (k) {
+  ['SHOPEE_SECRET', 'TELEGRAM_BOT_TOKEN', 'SUPABASE_SERVICE_KEY'].forEach(function (k) {
     var v = props.getProperty(k);
     if (v && v.length > 5) texto = texto.split(v).join('***');
   });
@@ -292,6 +297,41 @@ function anexarFila_(aba, objs) {
   var inicio = anexarLinhas_(aba, matriz, FILA_COLUNAS_TEXTO.map(filaIdx_));
   aba.getRange(inicio, 1, matriz.length, 1).insertCheckboxes();
   aba.getRange(inicio, 1, matriz.length, 1).setValues(objs.map(function (o) { return [o['aprovar'] === true]; }));
+}
+
+// ------------------------------------------------------------------- Metricas
+
+// Garante a aba Metricas (instalacoes antigas que ainda nao rodaram o setup).
+function obterAbaMetricas_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var aba = ss.getSheetByName(ABA.METRICAS);
+  if (!aba) {
+    aba = ss.insertSheet(ABA.METRICAS);
+    formatarCabecalho_(aba, METRICAS_HEADERS);
+  }
+  return aba;
+}
+
+// Uma linha por data: atualiza a linha da data se ja existir (nova rodada no mesmo dia), senao anexa.
+// o: objeto com as chaves de METRICAS_HEADERS; valor null/undefined vira celula vazia.
+function gravarMetricaPlanilha_(o) {
+  var aba = obterAbaMetricas_();
+  var linha = METRICAS_HEADERS.map(function (h) { return o[h] === undefined || o[h] === null ? '' : o[h]; });
+  var ult = aba.getLastRow();
+  var alvo = 0;
+  if (ult >= 2) {
+    var datas = aba.getRange(2, 1, ult - 1, 1).getValues();
+    for (var i = 0; i < datas.length; i++) {
+      var d = ehData_(datas[i][0]) ? fmt_(datas[i][0], 'yyyy-MM-dd') : String(datas[i][0]).substring(0, 10);
+      if (d === String(o['data'])) { alvo = i + 2; break; }
+    }
+  }
+  if (alvo) {
+    aba.getRange(alvo, 1, 1, 1).setNumberFormat('@');
+    aba.getRange(alvo, 1, 1, linha.length).setValues([linha]);
+    return alvo;
+  }
+  return anexarLinhas_(aba, [linha], [1, 7, 8]);
 }
 
 // ------------------------------------------------------------------ Historico

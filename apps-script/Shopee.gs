@@ -170,3 +170,62 @@ function gerarShortLink_(origem, subIds) {
   var g = r.data && r.data.generateShortLink;
   return g && g.shortLink ? String(g.shortLink) : '';
 }
+
+/** Monta a query conversionReport para a janela [inicioSeg, fimSeg] (unix segundos). Campos em SHOPEE_CONV. */
+function montarQueryConversoes_(inicioSeg, fimSeg, scrollId) {
+  var c = SHOPEE_CONV;
+  var args = [
+    c.argInicio + ': ' + Math.floor(inicioSeg),
+    c.argFim + ': ' + Math.floor(fimSeg),
+    c.argLimite + ': ' + Math.floor(c.limite)
+  ];
+  if (scrollId) args.push(c.argScroll + ': ' + JSON.stringify(String(scrollId)));
+  var campos = [c.campoConversao, c.campoComissao];
+  if (c.campoPedidos) campos.push(c.campoPedidos + ' { ' + c.campoPedidoId + ' }');
+  return '{ ' + c.consulta + '(' + args.join(', ') + ') { ' + c.campoNos + ' { ' + campos.join(' ') + ' } ' +
+    c.campoPageInfo + ' { ' + c.campoTemMais + ' ' + c.campoScrollRetorno + ' } } }';
+}
+
+/**
+ * Soma pedidos (distintos) e comissao estimada das conversoes de uma janela, paginando por scrollId.
+ * Nunca lanca excecao: retorna { ok:false, erro } em qualquer falha (resultado parcial e descartado,
+ * para nao gravar totais incompletos). Sucesso: { ok:true, pedidos, comissao, conversoes }.
+ */
+function buscarConversoesPeriodo_(inicioSeg, fimSeg) {
+  var c = SHOPEE_CONV;
+  try {
+    var pedidos = {};
+    var comissao = 0;
+    var conversoes = 0;
+    var scroll = '';
+    for (var pg = 1; pg <= c.maxPaginas; pg++) {
+      var r = chamarShopee_(montarQueryConversoes_(inicioSeg, fimSeg, scroll), 'metricas:' + c.consulta);
+      if (!r.ok) return { ok: false, erro: r.erros && r.erros.length ? r.erros.join(' | ') : 'HTTP ' + r.httpStatus };
+      var rel = r.data ? r.data[c.consulta] : null;
+      if (!rel) return { ok: false, erro: 'resposta sem ' + c.consulta };
+      var nos = rel[c.campoNos] || [];
+      nos.forEach(function (n) {
+        if (!n) return;
+        conversoes++;
+        comissao += parseNum_(n[c.campoComissao]);
+        var lista = c.campoPedidos && Array.isArray(n[c.campoPedidos]) ? n[c.campoPedidos] : [];
+        var achou = false;
+        lista.forEach(function (p) {
+          if (p && p[c.campoPedidoId] !== undefined && p[c.campoPedidoId] !== null) {
+            pedidos['o:' + p[c.campoPedidoId]] = true;
+            achou = true;
+          }
+        });
+        if (!achou) pedidos['c:' + (n[c.campoConversao] !== undefined && n[c.campoConversao] !== null ? n[c.campoConversao] : conversoes)] = true;
+      });
+      var info = rel[c.campoPageInfo] || {};
+      scroll = info[c.campoScrollRetorno] ? String(info[c.campoScrollRetorno]) : '';
+      if (!info[c.campoTemMais] || !scroll) break;
+      if (pg === c.maxPaginas) registrarLog_('AVISO', 'metricas', 'conversionReport: limite de ' + c.maxPaginas + ' paginas atingido; total pode estar incompleto.');
+      Utilities.sleep(300); // o scrollId expira em poucos segundos
+    }
+    return { ok: true, pedidos: Object.keys(pedidos).length, comissao: arredonda2_(comissao), conversoes: conversoes };
+  } catch (e) {
+    return { ok: false, erro: redigir_(String(e && e.message || e)) };
+  }
+}
