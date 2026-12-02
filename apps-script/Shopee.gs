@@ -36,6 +36,7 @@ function chamarShopee_(query, origem) {
     contentType: 'application/json',
     headers: { Authorization: cabecalhoShopee_(appId, secret, payload) },
     payload: payload,
+    followRedirects: false,
     muteHttpExceptions: true
   };
   var resp;

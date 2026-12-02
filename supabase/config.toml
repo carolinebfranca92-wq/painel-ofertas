@@ -1,0 +1,5 @@
+project_id = "painel-ofertas"
+
+# A função verifica seu próprio token exclusivo antes de consultar o banco.
+[functions.metricas-robo]
+verify_jwt = false

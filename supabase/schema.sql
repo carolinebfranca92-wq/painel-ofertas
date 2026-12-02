@@ -1,5 +1,5 @@
 -- Painel do Grupo de Ofertas: esquema do banco (Supabase / Postgres)
--- Rode este arquivo inteiro no SQL Editor do Supabase. Pode rodar de novo sem problemas.
+-- Esquema histórico v1. Apenas para uma instalação vazia de teste. Em produção use a migração v2.
 
 -- 1) Lista de pessoas autorizadas (allowlist)
 create table if not exists public.membros (

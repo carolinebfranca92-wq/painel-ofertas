@@ -1,0 +1,33 @@
+import { PGlite } from '@electric-sql/pglite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from "node:url";
+process.chdir(fileURLToPath(new URL("..", import.meta.url)));
+const db = new PGlite();
+await db.exec(`create role anon; create role authenticated; create schema auth;
+create function auth.jwt() returns jsonb language sql stable as $$ select nullif(current_setting('request.jwt.claims',true),'')::jsonb $$;
+create function auth.uid() returns uuid language sql stable as $$ select (auth.jwt()->>'sub')::uuid $$;
+create table auth.users(id uuid primary key, email text, email_confirmed_at timestamptz,is_anonymous boolean);
+grant usage on schema auth,public to anon,authenticated;
+create publication supabase_realtime;
+alter default privileges in schema public grant all on tables to anon,authenticated;
+alter default privileges in schema public grant all on sequences to anon,authenticated;`);
+await db.exec(readFileSync('supabase/schema.sql','utf8'));
+await db.exec(`insert into auth.users values ('00000000-0000-4000-8000-000000000001','a@example.invalid',now(),false),('00000000-0000-4000-8000-000000000002','b@example.invalid',now(),false);
+insert into public.membros values ('A@example.invalid','Carol'),('b@example.invalid','Nathalia');
+insert into public.tarefas(titulo) values ('legado');
+insert into public.campanhas(nome,data) values ('legada', '2026-01-01');
+insert into public.decisoes(decisao) values ('legada');
+insert into public.metricas_diarias(data,nota) values ('2026-01-01','legada');`);
+await db.exec(readFileSync('supabase/migrations/'+readdirSync('supabase/migrations')[0],'utf8'));
+await db.exec(readFileSync('tests/colaboracao.sql','utf8'));
+await db.exec(readFileSync('supabase/rollback/pausar.sql','utf8'));
+await db.exec(`do $$ begin
+  begin
+    update public.tarefas set versao=versao+1;
+    raise exception 'contenção não bloqueou escrita';
+  exception when object_not_in_prerequisite_state then null; end;
+end $$;`);
+await db.exec(readFileSync('supabase/rollback/retomar.sql','utf8'));
+await db.exec("update public.tarefas set versao=versao+1 where titulo='legado'");
+console.log('Migração, autorização, colaboração e contenção/retomada SQL concluídas.');
+await db.close();

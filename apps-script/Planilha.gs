@@ -210,6 +210,10 @@ function garantirLinhas_(aba, ultimaLinhaNecessaria) {
   if (ultimaLinhaNecessaria > max) aba.insertRowsAfter(max, ultimaLinhaNecessaria - max);
 }
 
+function valorLiteral_(v) {
+  return typeof v === 'string' && /^\s*=/.test(v) ? "'" + v : v;
+}
+
 // Anexa linhas (matriz) ao fim da aba. colsTexto: indices (1-based) a gravar como texto.
 function anexarLinhas_(aba, linhas, colsTexto) {
   if (!linhas.length) return 0;
@@ -218,7 +222,9 @@ function anexarLinhas_(aba, linhas, colsTexto) {
   (colsTexto || []).forEach(function (c) {
     aba.getRange(inicio, c, linhas.length, 1).setNumberFormat('@');
   });
-  aba.getRange(inicio, 1, linhas.length, linhas[0].length).setValues(linhas);
+  aba.getRange(inicio, 1, linhas.length, linhas[0].length).setValues(linhas.map(function (linha) {
+    return linha.map(valorLiteral_);
+  }));
   return inicio;
 }
 
@@ -233,7 +239,7 @@ function registrarLog_(nivel, origem, msg) {
 // Remove segredos conhecidos de qualquer texto antes de logar.
 function redigir_(texto) {
   var props = PropertiesService.getScriptProperties();
-  ['SHOPEE_SECRET', 'TELEGRAM_BOT_TOKEN', 'SUPABASE_SERVICE_KEY'].forEach(function (k) {
+  ['SHOPEE_SECRET', 'TELEGRAM_BOT_TOKEN', 'SUPABASE_SERVICE_KEY', 'METRICAS_ROBO_TOKEN'].forEach(function (k) {
     var v = props.getProperty(k);
     if (v && v.length > 5) texto = texto.split(v).join('***');
   });
@@ -247,8 +253,6 @@ function descarregarLog_() {
   try {
     var aba = obterAba_(ABA.LOG);
     anexarLinhas_(aba, linhas, [1]);
-    var total = aba.getLastRow();
-    if (total > 3000) aba.deleteRows(2, total - 2000);
   } catch (e) {
     Logger.log('Falha ao gravar Log: ' + redigir_(String(e)));
   }
@@ -283,7 +287,7 @@ function lerFila_() {
 
 function atualizarFila_(aba, n, campos) {
   Object.keys(campos).forEach(function (k) {
-    aba.getRange(n, filaIdx_(k)).setValue(campos[k]);
+    aba.getRange(n, filaIdx_(k)).setValue(valorLiteral_(campos[k]));
   });
 }
 
@@ -336,17 +340,19 @@ function gravarMetricaPlanilha_(o) {
 
 // ------------------------------------------------------------------ Historico
 
-function lerHistorico_() {
+function lerHistorico_(hoje, linhasHoje) {
   var aba = obterAba_(ABA.HIST);
   var ult = aba.getLastRow();
   var mapa = {}; // chave itemId|data -> preco
   if (ult >= 2) {
-    aba.getRange(2, 1, ult - 1, 3).getValues().forEach(function (r) {
+    aba.getRange(2, 1, ult - 1, 3).getValues().forEach(function (r, i) {
       var id = String(r[0]);
       if (!id) return;
       var d = ehData_(r[1]) ? fmt_(r[1], 'yyyy-MM-dd') : String(r[1]).substring(0, 10);
       var p = parseNum_(r[2]);
-      if (p > 0) mapa[id + '|' + d] = p;
+      var chave = id + '|' + d;
+      if (d === hoje) linhasHoje[id] = i + 2;
+      if (p > 0 && (mapa[chave] === undefined || p < mapa[chave])) mapa[chave] = p;
     });
   }
   return mapa;
@@ -367,40 +373,23 @@ function resumoHistorico_(mapa, cfg, hoje) {
   return res;
 }
 
-function gravarHistorico_(mapa, precosHoje, hoje) {
-  // upsert: um valor por item por dia (menor preco observado no dia)
-  Object.keys(precosHoje).forEach(function (id) {
-    var k = id + '|' + hoje;
-    var p = precosHoje[id];
-    if (!(p > 0)) return;
-    if (mapa[k] === undefined || p < mapa[k]) mapa[k] = p;
-  });
-  var corte = fmt_(new Date(agora_().getTime() - 45 * 86400000), 'yyyy-MM-dd');
-  var linhas = [];
-  Object.keys(mapa).forEach(function (k) {
-    var partes = k.split('|');
-    if (partes[1] < corte) return;
-    linhas.push([partes[0], partes[1], mapa[k]]);
-  });
-  linhas.sort(function (a, b) { return a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0; });
+function gravarHistorico_(mapa, precosHoje, hoje, linhasHoje) {
   var aba = obterAba_(ABA.HIST);
-  var ult = aba.getLastRow();
-  if (ult >= 2) aba.getRange(2, 1, ult - 1, 3).clearContent();
-  if (linhas.length) {
-    garantirLinhas_(aba, linhas.length + 1);
-    aba.getRange(2, 1, linhas.length, 2).setNumberFormat('@');
-    aba.getRange(2, 1, linhas.length, 3).setValues(linhas);
-  }
-  return linhas.length;
+  var novas = [];
+  Object.keys(precosHoje).forEach(function (id) {
+    var preco = precosHoje[id];
+    var anterior = mapa[id + '|' + hoje];
+    if (!(preco > 0) || (anterior !== undefined && anterior <= preco)) return;
+    if (linhasHoje[id]) aba.getRange(linhasHoje[id], 3).setValue(preco);
+    else novas.push([id, hoje, preco]);
+  });
+  if (novas.length) anexarLinhas_(aba, novas, [1, 2]);
 }
 
 // ---------------------------------------------------------------------- Bruto
 
 function gravarBruto_(itens, agoraIso) {
   var aba = obterAba_(ABA.BRUTO);
-  // mantem so as linhas mais recentes para nao estourar o limite da planilha
-  var ult = aba.getLastRow();
-  if (ult > 4000) aba.deleteRows(2, ult - 2000);
   var linhas = itens.map(function (i) {
     return [agoraIso, i.nicho, i.palavra, i.itemId, i.nome, i.preco, i.precoMin, i.precoMax,
       i.desconto, i.nota, i.vendas, i.comissao, i.loja, i.tipoLoja, i.imagem,

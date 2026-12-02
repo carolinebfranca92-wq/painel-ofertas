@@ -89,7 +89,7 @@ As credenciais ficam **somente** em Propriedades do script. Não ficam no códig
 | `TELEGRAM_BOT_TOKEN` | Token que o BotFather deu |
 | `TELEGRAM_CHAT_ID` | Canal (`@canal` ou `-100...`) |
 | `TELEGRAM_FILA_WPP_CHAT_ID` | Seu chat privado (número) |
-| `SUPABASE_SERVICE_KEY` | (opcional) chave `service_role` do Supabase, só para as métricas diárias. Veja a seção "Métricas diárias automáticas" |
+| `METRICAS_ROBO_TOKEN` | (opcional) token exclusivo da função metricas-robo, só para as métricas diárias. Veja a seção "Métricas diárias automáticas" |
 
 4. Clique em **Salvar propriedades do script**. Sem espaços antes ou depois dos valores.
 
@@ -195,14 +195,9 @@ Todo dia, perto das 23:40 (horário da Bahia), o robô registra as métricas do 
 
 **O que continua manual (o robô nunca envia, então nunca sobrescreve):** membros e posts do WhatsApp, entradas, saídas, cliques, comissão da Amazon, comissão do Mercado Livre e tempo gasto. Se a Shopee ou o Telegram falharem, a coluna correspondente é omitida (não grava 0) e o motivo aparece na aba **Log**.
 
-### SUPABASE_SERVICE_KEY
+### Credencial da automação
 
-- **É secreta.** Ela ignora todas as regras de segurança do banco. Cole **somente** em Propriedades do script (Parte 6). **Nunca** coloque no `config.js`, no GitHub, em prints, planilha ou conversa.
-- **Onde achar:** Supabase > projeto > **Settings** > **API Keys** > aba **Legacy API Keys** > linha `service_role` > **Reveal** > copie.
-- **Onde colar:** Apps Script > Configurações do projeto > Propriedades do script > nome `SUPABASE_SERVICE_KEY`, valor = a chave (sem espaços) > Salvar.
-- **Sem a chave:** o robô não chama o Supabase, grava apenas a aba **Metricas** e registra um aviso no Log. Nada quebra.
-- **Se vazar:** no mesmo lugar do Supabase gere uma nova chave e troque a propriedade.
-- **Atenção no painel:** o formulário "Adicionar ou atualizar um dia" da aba Métricas substitui a linha inteira. Se usar esse formulário em um dia já registrado pelo robô, preencha também os campos automáticos, ou edite pela tabela, que altera um campo por vez.
+Depois de aprovar a publicação da função `metricas-robo`, guarde o mesmo segredo exclusivo `METRICAS_ROBO_TOKEN` em Edge Functions > Secrets e nas Propriedades do script. Gere ao menos 32 bytes aleatórios em um gerenciador de senhas. A função consulta a versão do dia antes da coleta e recusa gravar quando alguém edita ou exclui o dia durante a coleta. Confira a aba **Metricas** e o painel antes de repetir uma operação que registrou conflito. A planilha recebe o resultado da coleta mesmo quando a integração está indisponível.
 
 ## Parte 10. Limites e cotas (plano gratuito)
 
@@ -247,6 +242,6 @@ Os nomes abaixo foram levantados em fontes públicas de terceiros (integradores 
 
 ## Segurança
 
-- Credenciais só em Propriedades do script (inclui a `SUPABASE_SERVICE_KEY`). Não as cole em células, comentários ou prints.
+- Credenciais só em Propriedades do script (inclui a `METRICAS_ROBO_TOKEN`). Não as cole em células, comentários ou prints.
 - Compartilhe a planilha apenas com quem precisa. Quem pode editar a planilha pode ver o código do script.
 - O robô remove token, secret e a chave do Supabase do texto de erros antes de gravar no Log.

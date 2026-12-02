@@ -1,0 +1,12 @@
+{
+  "name": "painel-ofertas-testes",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node banco.mjs && node --test robo.mjs planilha.mjs && node navegador.mjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1",
+    "playwright": "1.65.2"
+  }
+}

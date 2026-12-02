@@ -1,6 +1,5 @@
 // Painel do Grupo de Ofertas (JS puro, sem build). Dados e login no Supabase.
 const CFG = window.PAINEL_CONFIG || {};
-const SUPABASE_CDN = "https://esm.sh/@supabase/supabase-js@2";
 const $app = document.getElementById("app");
 
 // ---------- utilidades ----------
@@ -10,6 +9,14 @@ function el(tag, props = {}, ...kids) {
   for (const [k, v] of Object.entries(props || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === "class") n.className = v;
+    else if (k === "onsubmit") n.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (n.dataset.sending) return;
+      n.dataset.sending = "1";
+      writes++;
+      try { await v(event); }
+      finally { delete n.dataset.sending; writes--; finishEditing(); }
+    });
     else if (k.startsWith("on") && typeof v === "function") n.addEventListener(k.slice(2), v);
     else if (["value", "checked", "disabled", "selected", "hidden"].includes(k)) late[k] = v;
     else n.setAttribute(k, v === true ? "" : v);
@@ -64,13 +71,19 @@ function friendly(err) {
   if (/rate limit|too many/i.test(m)) return "Muitas tentativas seguidas. Aguarde alguns minutos e tente de novo.";
   if (/same password|different from the old/i.test(m)) return "A nova senha precisa ser diferente da anterior.";
   if (/password should be at least/i.test(m)) return "A senha precisa ter pelo menos 6 caracteres.";
-  if (/relation .* does not exist|schema cache|PGRST205/i.test(m)) return "As tabelas ainda não existem. Rode o schema.sql no SQL Editor do Supabase.";
-  if (/duplicate key/i.test(m)) return "Já existe um registro com essa data/chave.";
+  if (/relation .* does not exist|schema cache|PGRST205/i.test(m)) return "As tabelas ainda não existem. Confira a migração aprovada do painel.";
+  if (err?.code === "40001") return "Conflito de edição. Confira a versão atual antes de tentar novamente.";
+  if (/duplicate key/i.test(m)) return "Já existe um registro com essa data ou chave. Confira também a lixeira.";
   return "Algo deu errado: " + m;
 }
 
 function csvDownload(nome, header, rows) {
-  const esc = (v) => { const s = v === null || v === undefined ? "" : Array.isArray(v) ? v.join(", ") : typeof v === "number" ? String(v).replace(".", ",") : String(v); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const esc = value => {
+    let text = value == null ? "" : Array.isArray(value) ? value.join(", ") : String(value);
+    if (typeof value === "number") text = text.replace(".", ",");
+    else if (/^\s*[=+@-]|^[\t\r]/.test(text)) text = "'" + text;
+    return /[;"\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
   const lines = [header.map(esc).join(";"), ...rows.map((r) => r.map((v) => esc(v)).join(";"))];
   const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
   const a = el("a", { href: URL.createObjectURL(blob), download: `${nome}-${today()}.csv` });
@@ -86,7 +99,7 @@ function showSetup() {
     el("h1", {}, "Falta configurar o painel"),
     el("p", {}, "O arquivo ", el("code", {}, "config.js"), " ainda tem os valores de exemplo. Para ativar o painel:"),
     el("ol", {},
-      el("li", {}, "Crie um projeto gratuito no Supabase e rode ", el("code", {}, "supabase/schema.sql"), " e depois ", el("code", {}, "supabase/seed.sql"), " no SQL Editor."),
+      el("li", {}, "Confirme o projeto e a migração com a administradora."),
       el("li", {}, "Em Project Settings > API, copie a ", el("b", {}, "Project URL"), " e a chave ", el("b", {}, "anon / publishable"), "."),
       el("li", {}, "Cole os dois valores em ", el("code", {}, "SUPABASE_URL"), " e ", el("code", {}, "SUPABASE_ANON_KEY"), " no ", el("code", {}, "config.js"), " e publique de novo."),
       el("li", {}, "Nunca use a chave ", el("code", {}, "service_role"), " aqui.")),
@@ -108,22 +121,70 @@ function respClasse(nome) {
 function respBadge(nome) { return nome ? el("span", { class: "badge" + respClasse(nome) }, nome) : null; }
 
 const filtros = { fase: "", responsavel: "", plataforma: "" };
-let live = false;
+let live = false, syncLabel = "conectando", generation = 0, readSequence = 0;
+let trash = [], links = {}, pendingRender = false, writes = 0, recovery = false;
+const tables = { tarefas: "tarefas", metricas: "metricas_diarias", campanhas: "campanhas", decisoes: "decisoes" };
+const keyFor = (table) => table === "metricas_diarias" ? "data" : "id";
 
 async function q(promise) {
   const { data, error } = await promise;
   if (error) throw error;
   return data;
 }
-const loaders = {
-  tarefas: () => q(sb.from("tarefas").select("*").order("ordem").order("id")),
-  metricas: () => q(sb.from("metricas_diarias").select("*").order("data", { ascending: false })),
-  campanhas: () => q(sb.from("campanhas").select("*").order("data")),
-  decisoes: () => q(sb.from("decisoes").select("*").order("data", { ascending: false }).order("id", { ascending: false }))
-};
+const orderBy = { tarefas: ["ordem","id"], metricas: ["data"], campanhas: ["data","id"], decisoes: ["data","id"] };
+async function readRows(section) {
+  const rows = [];
+  for (let offset = 0; ; offset += 500) {
+    let query = sb.from(tables[section]).select("*");
+    for (const field of orderBy[section]) query = query.order(field, { ascending: !["metricas","decisoes"].includes(section) });
+    const page = await q(query.range(offset, offset + 499));
+    rows.push(...page);
+    if (page.length < 500) return rows;
+  }
+}
 async function loadAll() {
-  const [t, m, c, d] = await Promise.all([loaders.tarefas(), loaders.metricas(), loaders.campanhas(), loaders.decisoes()]);
-  Object.assign(S, { tarefas: t, metricas: m, campanhas: c, decisoes: d });
+  const owner = generation, sequence = ++readSequence;
+  const sections = Object.keys(tables);
+  const groups = await Promise.all(sections.map(readRows));
+  if (owner !== generation || sequence !== readSequence) return false;
+  trash = [];
+  sections.forEach((section, i) => {
+    S[section] = groups[i].filter(row => !row.excluido_em);
+    for (const row of groups[i]) if (row.excluido_em) trash.push({ table: tables[section], row });
+  });
+  return true;
+}
+async function change(table, row, patch) {
+  const key = keyFor(table);
+  const owner = generation;
+  const saved = await q(sb.from(table).update({ ...patch, versao: row.versao + 1 })
+    .eq(key, row[key]).eq("versao", row.versao).select().maybeSingle());
+  if (owner !== generation) throw new Error("Sessão alterada.");
+  if (!saved) {
+    setStatus("conflito");
+    scheduleSync();
+    throw new Error("Conflito de edição. A outra versão foi preservada. Confira os dados atuais e reabra a edição.");
+  }
+  return saved;
+}
+const discard = (table, row) => change(table, row, { excluido_em: new Date().toISOString() });
+async function createRecord(table, row, form) {
+  const owner = generation;
+  const pedido = form.dataset.pedido || (form.dataset.pedido = crypto.randomUUID());
+  const {data, error} = await sb.from(table).insert({ ...row, pedido_id: pedido }).select().single();
+  if (owner !== generation) throw new Error("Sessão alterada.");
+  if (error?.code === "23505") {
+    const previous = await q(sb.from(table).select("*").eq("pedido_id", pedido).maybeSingle());
+    if (owner !== generation) throw new Error("Sessão alterada.");
+    if (previous) {
+      const changed = Object.entries(row).some(([key, value]) =>
+        key !== "ordem" && JSON.stringify(previous[key]) !== JSON.stringify(value));
+      if (changed || previous.excluido_em) throw new Error("Esta criação já foi salva. Confira o registro no painel ou na lixeira antes de editá-lo.");
+      return previous;
+    }
+  }
+  if (error) throw error;
+  return data;
 }
 
 // ---------- autenticacao ----------
@@ -168,7 +229,7 @@ function showNewPassword() {
       if (error) { msg.replaceChildren(el("div", { class: "msg err", role: "alert" }, friendly(error))); return; }
       history.replaceState(null, "", location.pathname);
       toast("Senha alterada com sucesso.");
-      await enterApp();
+      recovery = false; enteredFor = session.user.id; await enterApp();
     }
   }, el("div", { class: "field" }, el("label", { for: "np" }, "Nova senha (mínimo 6 caracteres)"), p1), el("button", { class: "btn primary", type: "submit" }, "Salvar nova senha"));
   authShell("Criar nova senha", msg, form);
@@ -177,20 +238,27 @@ function showNewPassword() {
 function showNotMember() {
   authShell("Acesso não liberado",
     el("div", { class: "msg warn" }, `O email ${session.user.email} entrou, mas não está na lista de membros do painel.`),
-    el("p", {}, "Peça para incluir esse email na tabela ", el("code", {}, "membros"), " (veja o README, passo 2)."),
+    el("p", {}, "Peça à administradora para conferir o vínculo da sua conta na tabela ", el("code", {}, "membros"), "."),
     el("button", { class: "btn", onclick: () => sb.auth.signOut() }, "Sair"));
 }
 
 // ---------- app principal ----------
-const TABS = [["proximos", "Próximos passos"], ["kanban", "Kanban"], ["metricas", "Métricas"], ["campanhas", "Campanhas"], ["decisoes", "Decisões"], ["links", "Links"]];
+const TABS = [["proximos", "Próximos passos"], ["kanban", "Kanban"], ["metricas", "Métricas"], ["campanhas", "Campanhas"], ["decisoes", "Decisões"], ["links", "Links"], ["lixeira", "Lixeira"], ["historico", "Alterações"]];
 
 async function enterApp() {
+  if (!session || recovery) return;
+  const owner = generation;
   try {
-    const m = await q(sb.from("membros").select("email").limit(1));
-    isMember = m.length > 0;
+    const m = await q(sb.from("membros").select("user_id").eq("user_id", session.user.id).maybeSingle());
+    if (owner !== generation) return;
+    isMember = Boolean(m);
     if (!isMember) return showNotMember();
-    await loadAll();
+    const entries = await q(sb.from("painel_links").select("chave,url"));
+    if (owner !== generation) return;
+    links = Object.fromEntries(entries.map(r => [r.chave, r.url]));
+    if (!await loadAll()) return;
   } catch (e) {
+    if (owner !== generation) return;
     authShell("Não foi possível carregar", el("div", { class: "msg err", role: "alert" }, friendly(e)),
       el("div", { class: "row" }, el("button", { class: "btn primary", onclick: enterApp }, "Tentar de novo"), el("button", { class: "btn", onclick: () => sb.auth.signOut() }, "Sair")));
     return;
@@ -202,7 +270,7 @@ async function enterApp() {
 }
 
 function renderShell() {
-  const liveBadge = el("span", { class: "live" + (live ? " on" : ""), id: "live", title: "Atualização automática das tarefas entre vocês duas" }, live ? "ao vivo" : "manual");
+  const liveBadge = el("span", { class: "live" + (live ? " on" : ""), id: "live", title: "Sincronização das quatro seções operacionais", "aria-live": "polite" }, syncLabel);
   const top = el("header", { class: "topbar", id: "topbar" },
     el("div", { class: "brand" }, el("i"), "Painel de Ofertas"),
     el("div", { class: "user" }, liveBadge, el("span", {}, session.user.email),
@@ -217,7 +285,8 @@ function renderShell() {
 function go(k) { view = k; history.replaceState(null, "", "#" + k); renderShell(); window.scrollTo(0, 0); }
 function renderView() {
   const main = document.getElementById("main"); if (!main) return;
-  const fn = { proximos: vProximos, kanban: vKanban, metricas: vMetricas, campanhas: vCampanhas, decisoes: vDecisoes, links: vLinks }[view];
+  const fn = { proximos: vProximos, kanban: vKanban, metricas: vMetricas, campanhas: vCampanhas, decisoes: vDecisoes, links: vLinks, lixeira: vLixeira, historico: vHistorico }[view];
+  pendingRender = false;
   main.replaceChildren(fn());
 }
 async function guarded(fn, okMsg) {
@@ -227,27 +296,64 @@ async function guarded(fn, okMsg) {
 
 // ---------- realtime ----------
 let rtChannel = null, rtTimer = null;
-function startRealtime() {
-  try {
-    if (rtChannel) sb.removeChannel(rtChannel);
-    rtChannel = sb.channel("tarefas-ao-vivo")
-      .on("postgres_changes", { event: "*", schema: "public", table: "tarefas" }, () => {
-        clearTimeout(rtTimer);
-        rtTimer = setTimeout(async () => {
-          try { S.tarefas = await loaders.tarefas(); if (["proximos", "kanban"].includes(view) && !document.getElementById("modal").open) renderView(); } catch (_) { /* silencioso */ }
-        }, 300);
-      })
-      .subscribe((status) => {
-        live = status === "SUBSCRIBED";
-        const b = document.getElementById("live");
-        if (b) { b.textContent = live ? "ao vivo" : "manual"; b.classList.toggle("on", live); }
-      });
-  } catch (_) { live = false; }
+function setStatus(label) {
+  syncLabel = label;
+  const badge = document.getElementById("live");
+  if (badge) { badge.textContent = label; badge.classList.toggle("on", label === "ao vivo"); }
 }
-window.addEventListener("focus", async () => {
-  if (!session || !isMember) return;
-  try { S.tarefas = await loaders.tarefas(); if (["proximos", "kanban"].includes(view) && !document.getElementById("modal").open) renderView(); } catch (_) { /* silencioso */ }
+function editing() {
+  return document.getElementById("modal").open || document.querySelector("main form[data-dirty]") ||
+    document.activeElement?.matches("main input, main textarea, main select");
+}
+async function sync() {
+  if (!isMember || !rtChannel) return;
+  const owner = generation;
+  try {
+    setStatus("sincronizando");
+    const member = await q(sb.from("membros").select("user_id").eq("user_id", session.user.id).maybeSingle());
+    if (owner !== generation) return;
+    if (!member) { clearSession(); showNotMember(); return; }
+    if (!await loadAll()) return;
+    if (editing() || writes) pendingRender = true;
+    else renderView();
+    setStatus(pendingRender ? "atualização recebida" : live ? "ao vivo" : "sem conexão ao vivo");
+  } catch {
+    if (generation === owner) setStatus("falha ao sincronizar");
+  }
+}
+function scheduleSync() {
+  clearTimeout(rtTimer);
+  rtTimer = setTimeout(sync, 180);
+}
+document.addEventListener("input", e => {
+  const form = e.target.closest("main form");
+  if (form) form.dataset.dirty = "1";
 });
+function finishEditing() {
+  if (pendingRender && !editing() && !writes) {
+    renderView();
+    setStatus(live ? "ao vivo" : "sem conexão ao vivo");
+  }
+}
+document.addEventListener("focusout", () => setTimeout(finishEditing, 0));
+document.getElementById("modal").addEventListener("close", finishEditing);
+function startRealtime() {
+  if (rtChannel) sb.removeChannel(rtChannel);
+  const channel = sb.channel("painel-" + generation);
+  rtChannel = channel;
+  for (const table of Object.values(tables)) {
+    channel.on("postgres_changes", { event: "*", schema: "public", table }, scheduleSync);
+  }
+  channel.subscribe(status => {
+    if (rtChannel !== channel) return;
+    live = status === "SUBSCRIBED";
+    if (live) scheduleSync();
+    else setStatus("sem conexão ao vivo");
+  });
+}
+window.addEventListener("online", scheduleSync);
+window.addEventListener("focus", scheduleSync);
+window.addEventListener("offline", () => { live = false; setStatus("offline"); });
 
 // ---------- 1. Proximos passos ----------
 function sortOpen(a, b) {
@@ -271,7 +377,7 @@ function vProximos() {
       el("div", {}, el("button", { class: "link-btn t", style: "text-decoration:none;color:inherit;padding:0;min-height:0;text-align:left", onclick: () => taskModal(t) }, t.titulo),
         el("div", { class: "meta" }, el("span", { class: "badge " + t.prioridade }, "Prioridade " + PRIO_LABEL[t.prioridade]), el("span", { class: "badge" }, STATUS_LABEL[t.status]),
           respBadge(t.responsavel), prazoEl(t), t.fase && el("span", { class: "muted small" }, t.fase))),
-      el("button", { class: "btn small", title: "Marcar como feita", onclick: () => moveTask(t.id, "feito") }, "Concluir"))))
+      el("button", { class: "btn small", title: "Marcar como feita", onclick: () => moveTask(t, "feito") }, "Concluir"))))
       : el("p", { class: "muted" }, S.tarefas.length ? "Nenhuma tarefa aberta. Bom trabalho!" : "Ainda não há tarefas. Crie a primeira no Kanban."));
 
   const campCard = el("section", { class: "card" }, el("h2", {}, "Próximas campanhas"),
@@ -289,13 +395,11 @@ function vProximos() {
 }
 
 // ---------- 2. Kanban ----------
-async function moveTask(id, status) {
-  const t = S.tarefas.find((x) => x.id === id); if (!t || t.status === status) return;
-  const old = { status: t.status, ordem: t.ordem };
-  const ordem = Math.max(0, ...S.tarefas.filter((x) => x.status === status).map((x) => x.ordem || 0)) + 1;
-  t.status = status; t.ordem = ordem; renderView();
-  try { await q(sb.from("tarefas").update({ status, ordem }).eq("id", id)); }
-  catch (e) { Object.assign(t, old); renderView(); toast(friendly(e), true); }
+async function moveTask(t, status) {
+  if (!t || t.status === status) return;
+  const ordem = Math.max(0, ...S.tarefas.filter(x => x.status === status).map(x => x.ordem || 0)) + 1;
+  await guarded(async () => { await change("tarefas", t, { status, ordem }); await sync(); });
+
 }
 function vKanban() {
   const f = (t) => (!filtros.fase || t.fase === filtros.fase) && (!filtros.responsavel || t.responsavel === filtros.responsavel) && (!filtros.plataforma || t.plataforma === filtros.plataforma);
@@ -306,13 +410,14 @@ function vKanban() {
     mkFilter("plataforma", "Plataforma", uniq(S.tarefas.map((t) => t.plataforma))),
     el("div", { style: "align-self:end" }, el("button", { class: "btn primary", style: "width:100%", onclick: () => taskModal(null) }, "Nova tarefa")));
 
+  const displayed = new Map(S.tarefas.map(t => [t.id, t]));
   const cols = STATUS.map(([key, label], idx) => {
     const items = S.tarefas.filter((t) => t.status === key && f(t)).sort((a, b) => (a.ordem - b.ordem) || (a.id - b.id));
     const col = el("div", {
       class: "col", "data-status": key,
       ondragover: (e) => { e.preventDefault(); col.classList.add("over"); },
       ondragleave: () => col.classList.remove("over"),
-      ondrop: (e) => { e.preventDefault(); col.classList.remove("over"); const id = Number(e.dataTransfer.getData("text/plain")); if (id) moveTask(id, key); }
+      ondrop: (e) => { e.preventDefault(); col.classList.remove("over"); const id = Number(e.dataTransfer.getData("text/plain")); if (id) moveTask(displayed.get(id), key); }
     }, el("h3", {}, el("span", {}, label), el("span", { class: "muted" }, items.length)),
       el("div", { class: "cards" }, items.map((t) => {
         const card = el("article", {
@@ -324,8 +429,8 @@ function vKanban() {
           el("div", { class: "meta" }, el("span", { class: "badge " + t.prioridade }, PRIO_LABEL[t.prioridade]), respBadge(t.responsavel), t.plataforma && el("span", { class: "badge" }, t.plataforma), prazoEl(t)),
           t.fase && el("div", { class: "muted small", style: "margin-top:.3rem" }, t.fase),
           el("div", { class: "mv" },
-            el("button", { class: "btn small", disabled: idx === 0, "aria-label": "Mover para " + STATUS[idx - 1]?.[1], onclick: () => moveTask(t.id, STATUS[idx - 1][0]) }, "←"),
-            el("button", { class: "btn small", disabled: idx === STATUS.length - 1, "aria-label": "Mover para " + STATUS[idx + 1]?.[1], onclick: () => moveTask(t.id, STATUS[idx + 1][0]) }, "→")));
+            el("button", { class: "btn small", disabled: idx === 0, "aria-label": "Mover para " + STATUS[idx - 1]?.[1], onclick: () => moveTask(t, STATUS[idx - 1][0]) }, "←"),
+            el("button", { class: "btn small", disabled: idx === STATUS.length - 1, "aria-label": "Mover para " + STATUS[idx + 1]?.[1], onclick: () => moveTask(t, STATUS[idx + 1][0]) }, "→")));
         return card;
       })));
     return col;
@@ -359,13 +464,11 @@ function taskModal(t) {
       try {
         if (isNew) {
           row.ordem = Math.max(0, ...S.tarefas.filter((x) => x.status === row.status).map((x) => x.ordem || 0)) + 1;
-          const [created] = await q(sb.from("tarefas").insert(row).select());
-          S.tarefas.push(created);
+          await createRecord("tarefas", row, form);
         } else {
-          const [upd] = await q(sb.from("tarefas").update(row).eq("id", t.id).select());
-          Object.assign(t, upd || row);
+          await change("tarefas", t, row);
         }
-        d.close(); renderView(); toast("Tarefa salva.");
+        d.close(); await sync(); toast("Tarefa salva.");
       } catch (e2) { err.replaceChildren(el("div", { class: "msg err", role: "alert" }, friendly(e2))); }
     }
   },
@@ -380,8 +483,8 @@ function taskModal(t) {
       !isNew && el("button", {
         class: "btn danger", type: "button", style: "margin-right:auto",
         onclick: async () => {
-          if (!confirm("Excluir esta tarefa? Não dá para desfazer.")) return;
-          try { await q(sb.from("tarefas").delete().eq("id", t.id)); S.tarefas = S.tarefas.filter((x) => x.id !== t.id); d.close(); renderView(); toast("Tarefa excluída."); }
+          if (!confirm("Mover esta tarefa para a lixeira?")) return;
+          try { await discard("tarefas", t); await loadAll(); d.close(); renderView(); toast("Tarefa excluída."); }
           catch (e2) { err.replaceChildren(el("div", { class: "msg err", role: "alert" }, friendly(e2))); }
         }
       }, "Excluir"),
@@ -462,6 +565,7 @@ function vMetricas() {
   refreshAside();
 
   // formulario de novo dia
+  const snapshot = new Map(S.metricas.map(r => [r.data, r]));
   const inputs = {}, dataIn = el("input", { type: "date", id: "n-data", value: today(), required: true });
   const err = el("div");
   const addForm = el("form", {
@@ -470,9 +574,12 @@ function vMetricas() {
       const row = { data: dataIn.value };
       MFIELDS.forEach(([k, , type]) => { const v = inputs[k].value; const val = type === "int" ? toIntOrNull(v) : type === "num" ? toNumOrNull(v) : v.trim() || null; if (val !== null) row[k] = val; }); // so envia campos preenchidos: nao apaga o que o robo gravou
       try {
-        const [saved] = await q(sb.from("metricas_diarias").upsert(row, { onConflict: "data" }).select());
-        S.metricas = [...S.metricas.filter((r) => r.data !== row.data), saved || row].sort((a, b) => b.data.localeCompare(a.data));
-        toast("Dia salvo."); renderView();
+        const before = snapshot.get(row.data);
+        if (before) {
+          const { data, ...fields } = row;
+          await change("metricas_diarias", before, fields);
+        } else await createRecord("metricas_diarias", row, addForm);
+        await loadAll(); toast("Dia salvo."); renderView();
       } catch (e2) { err.replaceChildren(el("div", { class: "msg err", role: "alert" }, friendly(e2))); }
     }
   }, el("h3", {}, "Adicionar ou atualizar um dia"), el("p", { class: "muted small" }, "Se a data já existir, os valores dela são substituídos."),
@@ -485,14 +592,14 @@ function vMetricas() {
   const saveCell = async (r, k, type, node) => {
     const val = type === "int" ? toIntOrNull(node.value) : type === "num" ? toNumOrNull(node.value) : node.value.trim() || null;
     if (val === (r[k] ?? null)) return;
-    const old = r[k]; r[k] = val;
-    try { await q(sb.from("metricas_diarias").update({ [k]: val }).eq("data", r.data)); refreshAside(); toast("Salvo.") }
-    catch (e) { r[k] = old; node.value = old ?? ""; toast(friendly(e), true); }
+    const old = r[k];
+    try { const saved = await change("metricas_diarias", r, { [k]: val }); Object.assign(r, saved); refreshAside(); scheduleSync(); toast("Salvo."); }
+    catch (e) { node.value = old ?? ""; toast(friendly(e), true); }
   };
   const table = el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Data"), MFIELDS.map(([, l]) => el("th", {}, l)), el("th", {}, "Excluir"))),
     el("tbody", {}, rowsSorted.map((r) => el("tr", {}, el("td", { style: "white-space:nowrap;font-weight:600" }, fmtD(r.data)),
       MFIELDS.map(([k, l, type]) => { const n = el("input", { type: type === "text" ? "text" : "number", "aria-label": `${l} em ${fmtD(r.data)}`, value: r[k] ?? "", step: type === "num" ? "0.01" : type === "int" ? "1" : null, min: type === "text" ? null : "0", onchange: () => saveCell(r, k, type, n) }); return el("td", { class: type === "text" ? "wide" : "" }, n); }),
-      el("td", {}, el("button", { class: "btn small danger", "aria-label": "Excluir dia " + fmtD(r.data), onclick: async () => { if (!confirm("Excluir o registro de " + fmtD(r.data) + "?")) return; await guarded(async () => { await q(sb.from("metricas_diarias").delete().eq("data", r.data)); S.metricas = S.metricas.filter((x) => x.data !== r.data); renderView(); }, "Registro excluído."); } }, "X"))))));
+      el("td", {}, el("button", { class: "btn small danger", "aria-label": "Excluir dia " + fmtD(r.data), onclick: async () => { if (!confirm("Excluir o registro de " + fmtD(r.data) + "?")) return; await guarded(async () => { await discard("metricas_diarias", r); await loadAll(); renderView(); }, "Registro excluído."); } }, "X"))))));
   const tableCard = el("section", {}, el("div", { class: "row", style: "justify-content:space-between;margin-bottom:.5rem" }, el("h3", { style: "margin:0" }, "Planilha diária"),
     el("button", { class: "btn", onclick: () => csvDownload("metricas", ["data", ...MFIELDS.map(([, l]) => l)], [...S.metricas].reverse().map((r) => [r.data, ...MFIELDS.map(([k]) => r[k])])) }, "Exportar CSV")),
     S.metricas.length ? el("div", { class: "scroll" }, table) : el("p", { class: "muted" }, "Nenhum dia registrado ainda."));
@@ -512,7 +619,7 @@ function vCampanhas() {
     onsubmit: async (e) => {
       e.preventDefault();
       const row = { nome: nome.value.trim(), data: data.value, preparo_dias: toIntOrNull(prep.value) ?? 7, plataformas: checks.filter((c) => c.checked).map((c) => c.value), status: "planejar" };
-      try { const [c] = await q(sb.from("campanhas").insert(row).select()); S.campanhas.push(c); S.campanhas.sort((a, b) => a.data.localeCompare(b.data)); toast("Campanha criada."); renderView(); }
+      try { await createRecord("campanhas", row, add); await loadAll(); toast("Campanha criada."); renderView(); }
       catch (e2) { err.replaceChildren(el("div", { class: "msg err", role: "alert" }, friendly(e2))); }
     }
   }, el("h3", {}, "Nova campanha"),
@@ -521,10 +628,9 @@ function vCampanhas() {
     err, el("button", { class: "btn primary", type: "submit" }, "Adicionar"));
 
   const patch = async (c, changes, node) => {
-    const old = {}; for (const k of Object.keys(changes)) old[k] = c[k];
-    Object.assign(c, changes);
-    try { await q(sb.from("campanhas").update(changes).eq("id", c.id)); toast("Salvo."); if (changes.status || changes.preparo_dias !== undefined) renderView(); }
-    catch (e) { Object.assign(c, old); toast(friendly(e), true); renderView(); }
+    try { const saved = await change("campanhas", c, changes); Object.assign(c, saved); await loadAll(); renderView(); toast("Salvo."); }
+    catch (e) { toast(friendly(e), true); scheduleSync(); }
+
   };
   const table = el("table", {}, el("thead", {}, el("tr", {}, ["Campanha", "Data", "Faltam", "Começar preparo em", "Preparo (dias)", "Plataformas", "Status", "Comissão (R$)", "Aprendizados", ""].map((h) => el("th", {}, h)))),
     el("tbody", {}, S.campanhas.map((c) => {
@@ -538,7 +644,7 @@ function vCampanhas() {
         el("td", { style: "white-space:nowrap" }, done ? "" : el("span", { class: !done && ini <= t0 && dias >= 0 ? "prazo late" : "" }, fmtD(ini))), el("td", {}, prepIn),
         el("td", {}, (c.plataformas || []).join(", ")),
         el("td", {}, sel(CAMP_STATUS, c.status, { "aria-label": "Status de " + c.nome, onchange: (e) => patch(c, { status: e.target.value }) })), el("td", {}, com), el("td", { class: "wide" }, apr),
-        el("td", {}, el("button", { class: "btn small danger", "aria-label": "Excluir " + c.nome, onclick: async () => { if (!confirm("Excluir a campanha " + c.nome + "?")) return; await guarded(async () => { await q(sb.from("campanhas").delete().eq("id", c.id)); S.campanhas = S.campanhas.filter((x) => x.id !== c.id); renderView(); }, "Campanha excluída."); } }, "X")));
+        el("td", {}, el("button", { class: "btn small danger", "aria-label": "Excluir " + c.nome, onclick: async () => { if (!confirm("Excluir a campanha " + c.nome + "?")) return; await guarded(async () => { await discard("campanhas", c); await loadAll(); renderView(); }, "Campanha excluída."); } }, "X")));
     })));
   return el("div", { class: "grid" }, el("section", { class: "card" }, add),
     el("section", {}, el("div", { class: "row", style: "justify-content:space-between;margin-bottom:.5rem" }, el("h3", { style: "margin:0" }, "Calendário de campanhas"),
@@ -555,7 +661,7 @@ function vDecisoes() {
     onsubmit: async (e) => {
       e.preventDefault();
       const row = { data: data.value, decisao: dec.value.trim(), motivo: mot.value.trim() || null, responsavel: resp.value.trim() || null };
-      try { const [d] = await q(sb.from("decisoes").insert(row).select()); S.decisoes.unshift(d); S.decisoes.sort((a, b) => b.data.localeCompare(a.data) || b.id - a.id); toast("Decisão registrada."); renderView(); }
+      try { await createRecord("decisoes", row, add); await loadAll(); toast("Decisão registrada."); renderView(); }
       catch (e2) { err.replaceChildren(el("div", { class: "msg err", role: "alert" }, friendly(e2))); }
     }
   }, el("h3", {}, "Registrar decisão"),
@@ -564,7 +670,7 @@ function vDecisoes() {
     el("datalist", { id: "dl-d-resp" }, ["Carol", "Nathalia", "Nós duas"].map((x) => el("option", { value: x }))), err, el("button", { class: "btn primary", type: "submit" }, "Registrar"));
   const list = S.decisoes.length ? el("ul", { class: "list" }, S.decisoes.map((d) => el("li", { class: "item" },
     el("div", {}, el("div", { class: "muted small" }, fmtD(d.data) + (d.responsavel ? " | " + d.responsavel : "")), el("div", { class: "t" }, d.decisao), d.motivo && el("div", { class: "muted" }, "Motivo: " + d.motivo)),
-    el("button", { class: "btn small danger", "aria-label": "Excluir decisão", onclick: async () => { if (!confirm("Excluir esta decisão do registro?")) return; await guarded(async () => { await q(sb.from("decisoes").delete().eq("id", d.id)); S.decisoes = S.decisoes.filter((x) => x.id !== d.id); renderView(); }, "Decisão excluída."); } }, "X"))))
+    el("button", { class: "btn small danger", "aria-label": "Excluir decisão", onclick: async () => { if (!confirm("Excluir esta decisão do registro?")) return; await guarded(async () => { await discard("decisoes", d); await loadAll(); renderView(); }, "Decisão excluída."); } }, "X"))))
     : el("p", { class: "muted" }, "Nenhuma decisão registrada ainda. Anote aqui o que vocês decidirem, para não esquecer o porquê.");
   return el("div", { class: "grid two" }, el("section", { class: "card" }, add), el("section", { class: "card" }, el("h3", {}, "Histórico"), list));
 }
@@ -572,34 +678,74 @@ function vDecisoes() {
 // ---------- 6. Links ----------
 function vLinks() {
   const items = [
-    ["Planilha Google (Apps Script)", CFG.LINK_PLANILHA, "LINK_PLANILHA"], ["Canal do Telegram", CFG.LINK_TELEGRAM, "LINK_TELEGRAM"],
-    ["Grupo do WhatsApp", CFG.LINK_GRUPO_WPP, "LINK_GRUPO_WPP"], ["Painel Shopee Afiliados", "https://affiliate.shopee.com.br", null], ["Guia", CFG.LINK_GUIA, "LINK_GUIA"]
+    ["Planilha Google (Apps Script)", links.LINK_PLANILHA, "LINK_PLANILHA"], ["Canal do Telegram", links.LINK_TELEGRAM, "LINK_TELEGRAM"],
+    ["Grupo do WhatsApp", links.LINK_GRUPO_WPP, "LINK_GRUPO_WPP"], ["Painel Shopee Afiliados", "https://affiliate.shopee.com.br", null], ["Guia", links.LINK_GUIA, "LINK_GUIA"]
   ];
   return el("section", { class: "card" }, el("h2", {}, "Links úteis"),
-    el("div", { class: "links" }, items.map(([label, url, key]) => url
+    el("div", { class: "links" }, items.map(([label, url, key]) => /^https:\/\//i.test(url || "")
       ? el("a", { class: "btn", href: url, target: "_blank", rel: "noopener noreferrer" }, label)
-      : el("span", { class: "btn", "aria-disabled": "true", title: "Preencha " + key + " no config.js" }, label + " (não configurado)"))),
-    el("p", { class: "muted small", style: "margin-top:1rem" }, "Os links sem configuração aparecem apagados. Edite o config.js para ativá-los."));
+      : el("span", { class: "btn", "aria-disabled": "true", title: "Configure " + key + " na tabela painel_links" }, label + " (não configurado)"))),
+    el("p", { class: "muted small", style: "margin-top:1rem" }, "Os links sem configuração aparecem apagados. A administradora pode ativá-los na tabela painel_links."));
 }
 
+function vLixeira() {
+  const wrap = el("section", { class: "card" }, el("h2", {}, "Lixeira"));
+  if (!trash.length) wrap.append(el("p", {}, "A lixeira está vazia."));
+  for (const { table, row } of trash) {
+    const title = row.titulo || row.nome || row.decisao || fmtD(row.data);
+    wrap.append(el("div", { class: "item" }, el("span", {}, title),
+      el("button", { class: "btn small", onclick: () => guarded(async () => {
+        await change(table, row, { excluido_em: null }); await loadAll(); renderView();
+      }, "Registro recuperado.") }, "Recuperar")));
+  }
+  return wrap;
+}
+function vHistorico() {
+  const list = el("ul", { class: "list" });
+  const wrap = el("section", { class: "card" }, el("h2", {}, "Últimas 100 alterações"), list);
+  q(sb.from("painel_historico").select("instante,tabela,chave,operacao,nome_autora,origem").order("id", { ascending: false }).limit(100))
+    .then(rows => {
+      if (!rows.length) list.append(el("li", {}, "Ainda não há alterações registradas."));
+      for (const r of rows) list.append(el("li", { class: "item" },
+        new Date(r.instante).toLocaleString("pt-BR") + " · " + (r.nome_autora || r.origem) +
+        " · " + r.operacao + " · " + r.tabela + " #" + r.chave));
+    }).catch(e => { wrap.append(el("p", { role: "alert" }, friendly(e))); });
+  return wrap;
+}
+function clearSession() {
+  generation++; readSequence++; clearTimeout(rtTimer);
+  $app.replaceChildren();
+  document.getElementById("toast").hidden = true;
+  for (const key of Object.keys(filtros)) filtros[key] = "";
+  const old = rtChannel; rtChannel = null;
+  if (old) sb.removeChannel(old);
+  const modal = document.getElementById("modal");
+  if (modal.open) modal.close();
+  modal.replaceChildren();
+  for (const section of Object.keys(S)) S[section] = [];
+  trash = []; links = {}; pendingRender = false;
+  enteredFor = null; isMember = false; recovery = false; live = false; setStatus("conectando");
+}
 // ---------- inicializacao ----------
 async function boot() {
   if (!configOk) return showSetup();
-  let createClient;
-  try { ({ createClient } = await import(SUPABASE_CDN)); }
-  catch (_) {
+  const createClient = window.supabase?.createClient;
+  if (!createClient) {
     $app.replaceChildren(el("div", { class: "center" }, el("div", { class: "card" }, el("h1", {}, "Sem conexão"), el("div", { class: "msg err" }, "Não foi possível carregar a biblioteca do Supabase. Verifique a internet e recarregue a página."), el("button", { class: "btn primary", onclick: () => location.reload() }, "Recarregar"))));
     return;
   }
   sb = createClient(CFG.SUPABASE_URL.trim(), CFG.SUPABASE_ANON_KEY.trim(), { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
-  sb.auth.onAuthStateChange(async (event, s) => {
+  sb.auth.onAuthStateChange((event, s) => {
+    if (session?.user.id !== s?.user.id || !s || event === "PASSWORD_RECOVERY") clearSession();
     session = s;
-    if (event === "PASSWORD_RECOVERY") return showNewPassword();
-    if (event === "SIGNED_OUT" || !s) { isMember = false; enteredFor = null; live = false; if (rtChannel) { try { sb.removeChannel(rtChannel); } catch (_) { } rtChannel = null; } return showLogin(event === "SIGNED_OUT" ? "Você saiu." : ""); }
-    if ((event === "SIGNED_IN" || event === "INITIAL_SESSION") && enteredFor !== s.user.id) { enteredFor = s.user.id; setTimeout(enterApp, 0); } // evita travar dentro do callback de auth
+    if (!s) return showLogin(event === "SIGNED_OUT" ? "Você saiu." : "");
+    if (event === "PASSWORD_RECOVERY") { recovery = true; return showNewPassword(); }
+    if (!recovery && enteredFor !== s.user.id) {
+      enteredFor = s.user.id;
+      setTimeout(enterApp, 0);
+    }
   });
-  try { const { data } = await sb.auth.getSession(); if (!data.session) showLogin(); }
-  catch (e) { showLogin(); }
+
 }
 // App instalavel (PWA): registra o service worker (caminho relativo, funciona no GitHub Pages).
 function registrarSW() {

@@ -10,6 +10,7 @@ function telegramChamar_(metodo, corpo, origem) {
     method: 'post',
     contentType: 'application/json',
     payload: JSON.stringify(corpo),
+    followRedirects: false,
     muteHttpExceptions: true
   };
   for (var tentativa = 0; tentativa < 2; tentativa++) {
