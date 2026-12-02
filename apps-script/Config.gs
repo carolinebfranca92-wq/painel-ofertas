@@ -82,10 +82,8 @@ var SHOPEE_CONV = {
 };
 /* ===================== FIM DO BLOCO DE SUPOSICOES ==================== */
 
-/* Supabase (tabela public.metricas_diarias). A URL e publica; a chave service_role NUNCA
- * fica aqui: so em Propriedades do script (SUPABASE_SERVICE_KEY). */
+/* Integração de métricas. O token exclusivo fica nas Propriedades do script. */
 var SUPABASE_URL = 'https://fzsustrwzbrargtddxxj.supabase.co';
-var SUPABASE_TABELA_METRICAS = 'metricas_diarias';
 
 // Parametros padrao da aba Config: [chave, valor, descricao]
 var CONFIG_PADRAO = [
